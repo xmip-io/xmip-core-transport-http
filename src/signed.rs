@@ -212,6 +212,9 @@ mod tests {
         let refused = signer(&kept)
             .sign("eu-north-1\r\ns3", request(), 3)
             .expect_err("two lines");
-        assert!(refused.message.contains("holds a CR, an LF or a NUL"), "{refused}");
+        assert!(
+            refused.message.contains("holds a CR, an LF or a NUL"),
+            "{refused}"
+        );
     }
 }
