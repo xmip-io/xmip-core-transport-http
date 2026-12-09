@@ -129,5 +129,5 @@ pub fn wire(address: &str, h2c: bool) -> EventWire {
 
 pub fn read_back(carried: &Carried) -> Event {
     let wire_event = HttpEventRules.read(carried).expect("a WireEvent");
-    wire_event.event().expect("an Xmip Event")
+    wire_event.event().expect("a Xmip Event")
 }
