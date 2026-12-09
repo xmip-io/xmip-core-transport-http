@@ -398,11 +398,11 @@ mod tests {
 
     #[test]
     fn http_declares_its_settings_and_reads_through_them() {
-        use xcore::settings::Given;
-        assert_eq!(HttpTransport::SETTINGS.problems(), Vec::<String>::new());
+        use xcore::settings::{Given, given};
+        HttpTransport::SETTINGS.assert_sound();
         let given = [
             ("h2c".to_string(), Given::Boolean(true)),
-            ("timeout".to_string(), Given::Text("3s".to_string())),
+            given("timeout", "3s"),
         ];
         let built = HttpTransport::open("0.0.0.0:8080", Applies::Send, &given).expect("built");
         assert!(built.h2c);
