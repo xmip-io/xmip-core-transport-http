@@ -121,7 +121,7 @@ use xcore::settings::{Read, Settings};
 pub use idempotency::{IDEMPOTENCY_KEY, idempotency_key};
 
 #[cfg(feature = "default")]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct HttpTransport {
     /// Where a Receive Location listens: the address it was entered with,
     /// or a bare `host:port` a program gives.
@@ -647,6 +647,10 @@ mod tests {
         let mut arrived = receiver.receive().expect("received").remove(0);
         let headers = arrived.take_headers();
         drop(arrived);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the arrival was let go unanswered: the send's outcome is not what this reads"
+        )]
         let _ = posting.join().expect("thread");
         headers
             .fields()

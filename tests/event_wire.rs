@@ -7,7 +7,6 @@
 //! percent-encoding. How near real time it is (the owner, 2026-09-26) is
 //! held in the module's timing program, `tests/measured`.
 
-use std::fs;
 use std::time::Duration;
 
 use event::Event;
@@ -21,7 +20,13 @@ use xmip_core_transport_http::event_wire::HttpEventRules;
 #[path = "event_wire/fixture.rs"]
 mod fixture;
 
-use fixture::{TIMEOUT, allowing, audit_at, far_end, published, read_back, subscribed, wire};
+use fixture::{TIMEOUT, allowing, audit_at, far_end, published, subscribed, wire};
+
+/// The Event the far end took, read back as the binding reads it.
+fn read_back(carried: &Carried) -> Event {
+    let wire_event = HttpEventRules.read(carried).expect("a WireEvent");
+    wire_event.event().expect("a Xmip Event")
+}
 
 /// HTTP binding section 3.1.4, the binary-mode example.
 #[test]
@@ -105,7 +110,7 @@ fn a_published_event_arrives_as_the_same_event_in_either_mode_and_version() {
         let (address, told) = far_end(0);
         let mut forwarder = Forwarder::new(subscribed(&hub, &at), mode, wire(&address, h2c));
         let event = published();
-        let _ = hub.publish(event.clone());
+        assert_eq!(hub.publish(event.clone()), 1, "the subscription took it");
 
         let once = Retry::new(1, Duration::ZERO);
         let pumped = forwarder.pump(TIMEOUT, &[&once as &dyn Guard]);
@@ -124,7 +129,6 @@ fn a_published_event_arrives_as_the_same_event_in_either_mode_and_version() {
         }
         assert_eq!(read_back(&carried), event, "{mode:?} {h2c}");
     }
-    let _ = fs::remove_dir_all(&at);
 }
 
 #[test]
@@ -136,8 +140,8 @@ fn a_webhook_that_answers_503_is_retried_and_the_events_arrive_in_order() {
     let mut forwarder = Forwarder::new(subscription, Mode::Binary, wire(&address, false));
     let first = published();
     let second = published();
-    let _ = hub.publish(first.clone());
-    let _ = hub.publish(second.clone());
+    assert_eq!(hub.publish(first.clone()), 1, "the subscription took it");
+    assert_eq!(hub.publish(second.clone()), 1, "the subscription took it");
 
     let thrice = Retry::new(3, Duration::ZERO);
     let pumped = forwarder.pump(TIMEOUT, &[&thrice as &dyn Guard]);
@@ -147,5 +151,4 @@ fn a_webhook_that_answers_503_is_retried_and_the_events_arrive_in_order() {
         .map(|_| read_back(&told.recv_timeout(TIMEOUT).expect("posted").2))
         .collect();
     assert_eq!(arrived, [first, second], "once each, in order");
-    let _ = fs::remove_dir_all(&at);
 }

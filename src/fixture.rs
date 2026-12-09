@@ -31,6 +31,11 @@ pub fn keeping(listener: &TcpListener, connections: usize) -> (usize, usize) {
         if h2 {
             // Served until the near end lets the connection go, on a
             // clock that never moves: no span of its frames ends.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a near end letting the connection go ends the serving; what it \
+                          answered is counted, and how it ended is not what this reads"
+            )]
             let _ = net::http2::serve(replayed, Box::new(|| 0), |_| {
                 answered += 1;
                 Response::new(204)

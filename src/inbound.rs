@@ -48,6 +48,7 @@ pub struct Inbound {
 }
 
 /// What a technology made of one request.
+#[derive(Debug)]
 pub enum Heard<T> {
     /// Not a Stream — a handshake, a refusal of what is not the protocol's
     /// message: answered now with the response.
@@ -178,11 +179,11 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Answer the caller with `response`.
+    /// Answer the caller with `response`, taken: never copied to be written.
     ///
     /// # Errors
     /// Where the connection broke before the answer was written.
-    pub fn answer(self, response: &Response) -> Result<()> {
+    pub fn answer(self, response: Response) -> Result<()> {
         let Self {
             line,
             answer,
@@ -199,7 +200,7 @@ impl Reply {
         self,
         answer: impl FnOnce(Verdict) -> Response + Send + 'static,
     ) -> Acknowledgement {
-        Acknowledgement::deferred(move |verdict| self.answer(&answer(verdict)))
+        Acknowledgement::deferred(move |verdict| self.answer(answer(verdict)))
     }
 }
 
@@ -212,12 +213,11 @@ fn written(
     probe: &TcpStream,
     stream: Option<u32>,
     last: bool,
-    response: &Response,
+    mut response: Response,
 ) -> Result<()> {
     let mut line = line.locked();
     match (&mut line.speaking, stream) {
         (Speaking::One(reader), None) => {
-            let mut response = response.clone();
             if !last && response.header_value("connection").is_none() {
                 response = response.header("Connection", "keep-alive");
             }
@@ -228,7 +228,7 @@ fn written(
             }
             Ok(())
         }
-        (Speaking::Two(server), Some(stream)) => Ok(server.respond(stream, response)?),
+        (Speaking::Two(server), Some(stream)) => Ok(server.respond(stream, &response)?),
         _ => Ok(()),
     }
 }
@@ -349,7 +349,7 @@ impl Caller {
             Heard::Answered(taken, response) => {
                 let reply = self.reply(stream, last)?;
                 drop(line);
-                reply.answer(&response)?;
+                reply.answer(response)?;
                 (taken, None)
             }
             Heard::Waiting(taken) => (taken, Some(self.reply(stream, last)?)),
@@ -357,7 +357,7 @@ impl Caller {
                 let reply = self.reply(stream, true)?;
                 drop(line);
                 // Answered or not, the caller is let go for why.
-                drop(reply.answer(&response));
+                drop(reply.answer(response));
                 return Err(why);
             }
         };
@@ -416,7 +416,7 @@ mod tests {
     /// The next request, answered `202`.
     fn accepted(inbound: &Inbound) -> Result<(Vec<u8>, SocketAddr)> {
         let (taken, reply) = inbound.next(WAIT, waiting)?;
-        reply.expect("waiting").answer(&Response::new(202))?;
+        reply.expect("waiting").answer(Response::new(202))?;
         Ok(taken)
     }
 
@@ -499,7 +499,7 @@ mod tests {
             assert!(!caller.is_finished(), "nothing answered before the verdict");
             reply
                 .expect("waiting")
-                .answer(&Response::new(503))
+                .answer(Response::new(503))
                 .expect("refused");
             assert_eq!(accepted(&inbound).expect("two").0, b"two");
             assert_eq!(caller.join().expect("caller"), (503, 202));
@@ -614,7 +614,7 @@ mod tests {
         assert_eq!(taken.0, b"ours");
         reply
             .expect("waiting")
-            .answer(&Response::new(202))
+            .answer(Response::new(202))
             .expect("answered");
         assert_eq!(
             callers.join().expect("callers"),

@@ -1,6 +1,7 @@
 //! What the event-wire tests and the timing program share: the Party's
 //! hub and token, its subscription and Event, the webhook that admits it
-//! and the wire that reaches it.
+//! and the wire that reaches it. Both use all of it; what only one reads
+//! lives in that one.
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use audit_file::FileSink;
 use audit_file::temporary::Folder;
 use authorize_party::PartyPolicy;
 use event::Event;
-use event::binding::{Carried, Rules};
+use event::binding::Carried;
 use event::filter::Filter;
 use event::outcome::Outcome;
 use net::http::Response;
@@ -22,7 +23,7 @@ use node::Stage;
 use xcluster::delivery::hub::{EventSubscription, Hub};
 use xcluster::delivery::subscriber::fixture;
 use xcore::{Clock, JourneyId, PartyId, SystemClock};
-use xmip_core_transport_http::event_wire::{EventWire, HttpEventRules, Webhook, carried};
+use xmip_core_transport_http::event_wire::{EventWire, Webhook, carried};
 use xmip_core_transport_http::server;
 
 /// The subscriber, a remote Party.
@@ -95,7 +96,7 @@ pub fn far_end(refusing: u32) -> (String, Receiver<Taken>) {
                         return (None, kept);
                     }
                     let bearer = request.header_value("authorization").map(str::to_string);
-                    let taken = (Instant::now(), bearer, carried(request));
+                    let taken = (Instant::now(), bearer, carried(request.clone()));
                     let kept = Response::new(202).header("Connection", "keep-alive");
                     (Some(taken), kept)
                 });
@@ -125,9 +126,4 @@ pub fn wire(address: &str, h2c: bool) -> EventWire {
     EventWire::new(&clock)
         .to(PARTY, webhook)
         .timing_out_after(TIMEOUT)
-}
-
-pub fn read_back(carried: &Carried) -> Event {
-    let wire_event = HttpEventRules.read(carried).expect("a WireEvent");
-    wire_event.event().expect("a Xmip Event")
 }

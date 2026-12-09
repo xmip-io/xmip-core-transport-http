@@ -120,7 +120,8 @@ pub fn admitted(
             "a request signed by {scheme}, which this far end does not take"
         )));
     };
-    let length = u64::try_from(request.body.len()).unwrap_or(u64::MAX);
+    let length = u64::try_from(request.body.len())
+        .map_err(|_| protocol_error("a request whose body's length is past 64 bits"))?;
     match admitting.step(&challenge(scope, request, length)?) {
         Answer::Admitted { user, .. } => Ok(user),
         Answer::Refused(why) => Err(protocol_error(why)),

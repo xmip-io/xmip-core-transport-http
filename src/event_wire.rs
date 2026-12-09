@@ -159,6 +159,7 @@ impl Webhook {
 
 /// The HTTP wire: each Party's webhook, and the connections kept open to
 /// them.
+#[derive(Debug)]
 pub struct EventWire {
     webhooks: BTreeMap<PartyId, Webhook>,
     timeout: Option<Duration>,
@@ -219,20 +220,20 @@ impl Wire for EventWire {
     }
 }
 
-/// What `request` carries, for [`HttpEventRules`] to read a `WireEvent`
-/// from: its `Content-Type` as the content type, every other header as it
-/// came, its body.
+/// What `request` carries, taken, for [`HttpEventRules`] to read a
+/// `WireEvent` from: its `Content-Type` as the content type, every other
+/// header as it came, its body.
 #[must_use]
-pub fn carried(request: &Request) -> Carried {
+pub fn carried(request: Request) -> Carried {
+    let content_type = request.header_value("content-type").map(str::to_string);
     Carried {
-        content_type: request.header_value("content-type").map(str::to_string),
+        content_type,
         headers: request
             .headers
-            .iter()
+            .into_iter()
             .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
-            .cloned()
             .collect(),
-        body: request.body.clone(),
+        body: request.body,
     }
 }
 
@@ -264,7 +265,7 @@ mod tests {
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/hooks/events?code=1");
         assert_eq!(request.header_value("authorization"), Some("Bearer t0ken"));
-        let back = super::carried(&request);
+        let back = super::carried(request);
         assert_eq!(back.content_type, carried.content_type);
         assert_eq!(back.body, carried.body);
         assert!(
