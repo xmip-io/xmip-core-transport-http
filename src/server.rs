@@ -242,10 +242,10 @@ pub fn accept_one(
     timeout: Option<Duration>,
     clock: Arc<dyn Clock>,
 ) -> Result<Taken> {
-    serve_one_from(listener, timeout, clock, |request, peer| {
+    serve_taken_from(listener, timeout, clock, |request, peer| {
         let at_once = Acknowledgement::at_most_once("answered 202 as it is taken");
         (
-            arrived(request.clone(), peer, at_once).taken(),
+            arrived(request, peer, at_once).taken(),
             Response::new(ACCEPTED),
         )
     })?
@@ -308,6 +308,22 @@ pub fn serve_one_from<T>(
     answer_on(stream, clock, |request| answer(request, peer))
 }
 
+/// [`serve_one_from`], the request handed to `answer` to keep: a far end
+/// that takes it whole — the Loopback's, AS2's, which unwraps the entity it
+/// carries — moves its body rather than copying it.
+///
+/// # Errors
+/// As [`serve_one`].
+pub fn serve_taken_from<T>(
+    listener: &TcpListener,
+    timeout: Option<Duration>,
+    clock: Arc<dyn Clock>,
+    answer: impl FnOnce(Request, SocketAddr) -> (T, Response),
+) -> Result<T> {
+    let (stream, peer) = socket::accept_tcp(listener, timeout)?;
+    answer_taken_on(stream, clock, |request| answer(request, peer))
+}
+
 /// Read the one request a connection already accepted carries, in the
 /// version it opens with, its HTTP/2 frames in a span counted on `clock`,
 /// answer it as `answer` says, and report what `answer` made of it.
@@ -320,9 +336,19 @@ pub fn serve_one_from<T>(
 /// # Errors
 /// Where the connection broke, sent nothing, or sent a malformed request.
 pub fn answer_on<S: Read + Write, T>(
-    mut stream: S,
+    stream: S,
     clock: Arc<dyn Clock>,
     answer: impl FnOnce(&Request) -> (T, Response),
+) -> Result<T> {
+    answer_taken_on(stream, clock, |request| answer(&request))
+}
+
+/// [`answer_on`], the request handed to `answer` to keep
+/// ([`serve_taken_from`]).
+fn answer_taken_on<S: Read + Write, T>(
+    mut stream: S,
+    clock: Arc<dyn Clock>,
+    answer: impl FnOnce(Request) -> (T, Response),
 ) -> Result<T> {
     let (h2, first) = sniff(&mut stream)?;
     let mut connection = Replayed::new(first, stream);
@@ -336,14 +362,14 @@ pub fn answer_on<S: Read + Write, T>(
         // GOAWAY on its way to the answer and lets this one go, rather than
         // holding it open while the close below waits for it to.
         server.go_away()?;
-        let (report, response) = answer(&request);
+        let (report, response) = answer(request);
         server.respond(id, &response)?;
         server.close();
         return Ok(report);
     }
     let request = read_request(&mut BufReader::new(&mut connection))?
         .ok_or_else(|| protocol_error("a connection that sent no request"))?;
-    let (report, response) = answer(&request);
+    let (report, response) = answer(request);
     write_response(&mut connection, &response)?;
     Ok(report)
 }
