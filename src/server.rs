@@ -16,7 +16,7 @@
 
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use net::http::{Request, Response, read_request, write_response};
@@ -29,7 +29,16 @@ use transport::{
 };
 
 use context::property::{HTTP_METHOD, HTTP_QUERY_PREFIX, HTTP_URI};
-use xcore::Clock;
+use xcore::{Clock, SystemClock};
+
+/// The operating system's Clock, made once, for what holds none of a node's.
+static SYSTEM: LazyLock<Arc<dyn Clock>> = LazyLock::new(|| Arc::new(SystemClock));
+
+/// The operating system's Clock: a far end's, and kept connections' until
+/// they are handed a node's (`endpoint::Connections::timed_by`).
+pub(crate) fn system_clock() -> Arc<dyn Clock> {
+    Arc::clone(&SYSTEM)
+}
 
 /// What Xmip answers a caller whose Stream the receive cycle accepted.
 ///
@@ -94,8 +103,8 @@ pub fn origin(request: &Request, peer: SocketAddr) -> String {
 #[must_use]
 pub fn arrived(request: Request, peer: SocketAddr, acknowledgement: Acknowledgement) -> Arrived {
     let origin = origin(&request, peer);
-    let sender = Sender::of(&request, peer);
-    sender.on(Arrived::whole(origin, request.body, acknowledgement))
+    let (sender, body) = Sender::taken_from(request, peer);
+    sender.on(Arrived::whole(origin, body, acknowledgement))
 }
 
 /// What one request from `peer` says of its sender: its headers, HTTP's,
@@ -115,23 +124,56 @@ pub const REQUEST: ArrivalIdentity =
     ArrivalIdentity::Named(&[context::property::PEER_ADDRESS, HTTP_METHOD, HTTP_URI]);
 
 impl Sender {
-    /// What `request`, from `peer`, says of who sent it.
+    /// What `request`, from `peer`, says of who sent it, copied off a
+    /// request kept.
     #[must_use]
     pub fn of(request: &Request, peer: SocketAddr) -> Self {
+        let query = request.query.iter().cloned();
+        let headers = request.headers.iter().cloned();
+        Self::said(
+            peer,
+            request.method.clone(),
+            request.target(),
+            query,
+            headers,
+        )
+    }
+
+    /// What `request`, from `peer`, says of who sent it, taken with it:
+    /// nothing copied, and its body handed back.
+    fn taken_from(request: Request, peer: SocketAddr) -> (Self, Vec<u8>) {
+        let target = request.target();
+        let Request {
+            method,
+            query,
+            headers,
+            body,
+            ..
+        } = request;
+        (Self::said(peer, method, target, query, headers), body)
+    }
+
+    /// The one reading of a sender, whichever way its parts came.
+    fn said(
+        peer: SocketAddr,
+        method: String,
+        target: String,
+        query: impl IntoIterator<Item = (String, String)>,
+        headers: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
         let (address, at) = transport::arrival_identity::peer(peer);
         let mut observed = vec![
             (address, at),
-            (HTTP_METHOD.to_string(), request.method.clone()),
-            (HTTP_URI.to_string(), request.target()),
+            (HTTP_METHOD.to_string(), method),
+            (HTTP_URI.to_string(), target),
         ];
         observed.extend(
-            request
-                .query
-                .iter()
-                .map(|(name, value)| (format!("{HTTP_QUERY_PREFIX}{name}"), value.clone())),
+            query
+                .into_iter()
+                .map(|(name, value)| (format!("{HTTP_QUERY_PREFIX}{name}"), value)),
         );
         Self {
-            headers: Headers::of("http").text(request.headers.iter().cloned()),
+            headers: Headers::of("http").text(headers),
             observed,
         }
     }
@@ -231,6 +273,21 @@ pub fn serve_one<T>(
     serve_one_from(listener, timeout, clock, |request, _| answer(request))
 }
 
+/// [`serve_one`] at a far end, which holds no Clock: its one request's
+/// HTTP/2 frames in a span are counted on the operating system's. Every
+/// REST technology's loopback session serves through this; each made the
+/// operating system's Clock itself until 2026-12-09.
+///
+/// # Errors
+/// As [`serve_one`].
+pub fn serve_one_at_far_end<T>(
+    listener: &TcpListener,
+    timeout: Option<Duration>,
+    answer: impl FnOnce(&Request) -> (T, Response),
+) -> Result<T> {
+    serve_one(listener, timeout, system_clock(), answer)
+}
+
 /// [`serve_one`], with the peer it serves handed to `answer`: an origin
 /// that names who posted — AS2, AS4 — reads it here rather than accepting
 /// the connection itself, which both did until 2026-09-27 because this
@@ -298,12 +355,7 @@ mod tests {
     use net::Endpoint;
     use net::fixture::pinging::{Pinging, calmed};
     use net::http2::Limits;
-    use xcore::SystemClock;
     use xcore::clock::Stepped;
-
-    fn system() -> Arc<dyn Clock> {
-        Arc::new(SystemClock)
-    }
 
     #[test]
     fn one_requests_frames_in_a_span_are_counted_on_the_clock_it_was_handed() {
@@ -367,13 +419,13 @@ mod tests {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
         let timeout = Some(Duration::from_secs(2));
         let far_end = std::thread::spawn(move || {
-            let served = serve_one(&listener, timeout, system(), |request| {
+            let served = serve_one_at_far_end(&listener, timeout, |request| {
                 (
                     request.method.clone(),
                     Response::new(201).body(&request.body),
                 )
             });
-            let closed = serve_one(&listener, timeout, system(), |_| ((), Response::new(200)));
+            let closed = serve_one_at_far_end(&listener, timeout, |_| ((), Response::new(200)));
             (served, closed)
         });
         let at = Endpoint::parse(&format!("http://{address}")).expect("parsed");
@@ -392,7 +444,7 @@ mod tests {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
         let timeout = Some(Duration::from_secs(5));
         let far_end = std::thread::spawn(move || {
-            serve_one(&listener, timeout, system(), |request| {
+            serve_one_at_far_end(&listener, timeout, |request| {
                 let answer = Response::new(200)
                     .body(&request.body)
                     .trailer("grpc-status", "0");

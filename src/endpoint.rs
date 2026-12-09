@@ -36,7 +36,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use xcore::{Clock, SystemClock};
+use xcore::Clock;
 
 use net::Endpoint;
 use net::http::{Request, Response, Streamed, Version};
@@ -225,7 +225,7 @@ impl Default for Connections {
     fn default() -> Self {
         Self {
             pool: Pool::default(),
-            clock: Arc::new(SystemClock),
+            clock: crate::server::system_clock(),
         }
     }
 }

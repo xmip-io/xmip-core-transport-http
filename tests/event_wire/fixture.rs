@@ -2,6 +2,10 @@
 //! hub and token, its subscription and Event, the webhook that admits it
 //! and the wire that reaches it. Both use all of it; what only one reads
 //! lives in that one.
+#![expect(
+    clippy::expect_used,
+    reason = "a test's fixture: a step that fails fails the test that called it"
+)]
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -24,32 +28,32 @@ use xcluster::delivery::hub::{EventSubscription, Hub};
 use xcluster::delivery::subscriber::fixture;
 use xcore::{Clock, JourneyId, PartyId, SystemClock};
 use xmip_core_transport_http::event_wire::{EventWire, Webhook, carried};
-use xmip_core_transport_http::server;
+use xmip_core_transport_http::{bearer, server};
 
 /// The subscriber, a remote Party.
-pub const PARTY: PartyId = PartyId::new(23);
+pub(crate) const PARTY: PartyId = PartyId::new(23);
 
 /// A hub whose policy allows the Party these tests subscribe as: being in
 /// this process admits nobody (ADR-0065, amendment 2026-09-26).
-pub fn allowing() -> Hub {
+pub(crate) fn allowing() -> Hub {
     Hub::new(vec![Arc::new(PartyPolicy::new().allow(PARTY))])
 }
 
 /// The token configured to be presented for the Party.
-pub const TOKEN: &str = "presented-for-party-23";
+pub(crate) const TOKEN: &str = "presented-for-party-23";
 
-pub const TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A temporary audit directory of its own, not made yet and never the
 /// estate's, in a folder removed when the test ends, once audit's keeper
 /// kept what was handed to it.
-pub fn audit_at(name: &str) -> (Folder, PathBuf) {
+pub(crate) fn audit_at(name: &str) -> (Folder, PathBuf) {
     let folder = Folder::new(&format!("http-{name}"));
     let at = folder.join("audit");
     (folder, at)
 }
 
-pub fn subscribed(hub: &Hub, at: &Path) -> EventSubscription {
+pub(crate) fn subscribed(hub: &Hub, at: &Path) -> EventSubscription {
     let audit = ProgramAudit::new("xmip-core-transport-http tests", Some(FileSink::new(at)));
     hub.subscribe(
         fixture::subscriber(&fixture::party(PARTY), audit),
@@ -59,7 +63,7 @@ pub fn subscribed(hub: &Hub, at: &Path) -> EventSubscription {
     .expect("allowed")
 }
 
-pub fn published() -> Event {
+pub(crate) fn published() -> Event {
     Event::completed(
         Stage::Send,
         Outcome::Failure,
@@ -75,12 +79,12 @@ pub fn published() -> Event {
 }
 
 /// What the far end took: when, the bearer it was shown, and the event.
-pub type Taken = (Instant, Option<String>, Carried);
+pub(crate) type Taken = (Instant, Option<String>, Carried);
 
 /// The far end: a webhook keeping each connection open as an ordinary
 /// server does, the first `refusing` requests answered 503, each other one
 /// answered 202 and handed over.
-pub fn far_end(refusing: u32) -> (String, Receiver<Taken>) {
+pub(crate) fn far_end(refusing: u32) -> (String, Receiver<Taken>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     let address = listener.local_addr().expect("address").to_string();
     let (tell, told) = mpsc::channel();
@@ -117,10 +121,10 @@ pub fn far_end(refusing: u32) -> (String, Receiver<Taken>) {
 
 /// The wire to the far end at `address`, on the operating system's Clock:
 /// these tests' wire is no node's.
-pub fn wire(address: &str, h2c: bool) -> EventWire {
+pub(crate) fn wire(address: &str, h2c: bool) -> EventWire {
     let webhook = Webhook::new(&format!("http://{address}/hooks/xmip?source=node-n"))
         .expect("a URL")
-        .authorized(format!("Bearer {TOKEN}"));
+        .authorized(bearer::authorization(TOKEN));
     let webhook = if h2c { webhook.speaking_h2c() } else { webhook };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     EventWire::new(&clock)

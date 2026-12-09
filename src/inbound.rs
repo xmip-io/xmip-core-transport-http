@@ -184,13 +184,8 @@ impl Reply {
     /// # Errors
     /// Where the connection broke before the answer was written.
     pub fn answer(self, response: Response) -> Result<()> {
-        let Self {
-            line,
-            answer,
-            stream,
-            last,
-        } = self;
-        answer.with(|probe| written(&line, probe, stream, last, response))
+        self.answer
+            .with(|probe| written(&self.line, probe, self.stream, self.last, response))
     }
 
     /// The acknowledgement an arrival carries: the caller is answered with
@@ -224,6 +219,7 @@ fn written(
             write_response(reader.get_mut(), &response)?;
             if last || closes(response.header_value("connection")) {
                 line.speaking = Speaking::Spent;
+                drop(line);
                 drop(probe.shutdown(Shutdown::Both));
             }
             Ok(())
@@ -307,12 +303,12 @@ impl Caller {
     /// One turn: the version told where it is not yet, then one request
     /// taken — answered now, or left waiting on its [`Reply`].
     fn turn<T>(
-        &mut self,
+        &self,
         hear: &mut impl FnMut(Request, SocketAddr) -> Heard<T>,
     ) -> Result<Turn<(T, Option<Reply>)>> {
         let mut line = self.line.locked();
         if matches!(line.speaking, Speaking::Unheard(_))
-            && let Speaking::Unheard(mut stream) = mem::replace(&mut line.speaking, Speaking::Spent)
+            && let Speaking::Unheard(stream) = mem::replace(&mut line.speaking, Speaking::Spent)
         {
             // A caller that connected and closed without a word — a poke,
             // a pool that opened ahead — has hung up, not failed.
@@ -469,7 +465,7 @@ mod tests {
 
     #[test]
     fn a_kept_http_1_connection_carries_every_request() {
-        requests_on_kept_connections(Offer::agreed(false));
+        requests_on_kept_connections(Offer::Agreed);
     }
 
     #[test]
@@ -479,7 +475,7 @@ mod tests {
 
     #[test]
     fn the_caller_waits_for_the_verdict_and_hears_it() {
-        for offer in [Offer::agreed(false), Offer::PriorKnowledge] {
+        for offer in [Offer::Agreed, Offer::PriorKnowledge] {
             let inbound = Inbound::new();
             let binds = AtomicUsize::new(0);
             let address = bound(&inbound, &binds);
@@ -533,7 +529,7 @@ mod tests {
         let binds = AtomicUsize::new(0);
         let address = bound(&inbound, &binds);
         let at = Endpoint::parse(&format!("http://{address}/orders")).expect("parsed");
-        let mut breaching = std::net::TcpStream::connect(&address).expect("connect");
+        let mut breaching = TcpStream::connect(&address).expect("connect");
         breaching.set_read_timeout(WAIT).expect("a bounded wait");
         let from = breaching.local_addr().expect("its address");
         // A head past the longest line read, never ended: no request. The
@@ -550,8 +546,10 @@ mod tests {
         assert_eq!(accepted(&inbound).expect("the next caller").0, b"after");
         assert_eq!(callers.join().expect("callers"), 202);
         let turned = inbound.turned_away();
-        assert_eq!(turned.callers.len(), 1, "{turned:?}");
-        assert_eq!(turned.callers[0].peer, from);
+        let [away] = turned.callers.as_slice() else {
+            panic!("one caller turned away: {turned:?}");
+        };
+        assert_eq!(away.peer, from);
         assert!(inbound.turned_away().is_empty(), "taken once");
     }
 
@@ -562,11 +560,11 @@ mod tests {
         // Location waits as long as it takes — and every caller behind it.
         let turn = Duration::from_millis(200);
         let inbound = Inbound::new().turning_within(turn);
-        assert_eq!(inbound.clone().turn(), turn);
+        assert_eq!(inbound.turn(), turn);
         let binds = AtomicUsize::new(0);
         let address = bound(&inbound, &binds);
         let at = Endpoint::parse(&format!("http://{address}/orders")).expect("parsed");
-        let mut stopped = std::net::TcpStream::connect(&address).expect("connect");
+        let mut stopped = TcpStream::connect(&address).expect("connect");
         let from = stopped.local_addr().expect("its address");
         let half = b"POST /orders HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-";
         std::io::Write::write_all(&mut stopped, half).expect("half a head");
@@ -582,9 +580,11 @@ mod tests {
         assert!(took < Duration::from_secs(3), "served after {took:?}");
         assert_eq!(caller.join().expect("caller"), 202);
         let turned = inbound.turned_away();
-        assert_eq!(turned.callers.len(), 1, "{turned:?}");
-        assert_eq!(turned.callers[0].peer, from);
-        assert!(turned.callers[0].why.message.contains("turn"), "{turned:?}");
+        let [away] = turned.callers.as_slice() else {
+            panic!("one caller turned away: {turned:?}");
+        };
+        assert_eq!(away.peer, from);
+        assert!(away.why.message.contains("turn"), "{turned:?}");
         drop(stopped);
     }
 
@@ -621,11 +621,10 @@ mod tests {
             (400, b"not ours".to_vec(), 202)
         );
         let turned = inbound.turned_away();
-        assert_eq!(turned.callers.len(), 1, "{turned:?}");
-        assert_eq!(
-            turned.callers[0].why.message,
-            "not this technology's message"
-        );
+        let [away] = turned.callers.as_slice() else {
+            panic!("one caller turned away: {turned:?}");
+        };
+        assert_eq!(away.why.message, "not this technology's message");
     }
 
     #[test]
@@ -636,15 +635,15 @@ mod tests {
         let binds = AtomicUsize::new(0);
         let address = bound(&inbound, &binds);
         let at = Endpoint::parse(&format!("http://{address}/orders")).expect("parsed");
-        let mut smuggling = std::net::TcpStream::connect(&address).expect("connect");
+        let mut smuggling = TcpStream::connect(&address).expect("connect");
         smuggling.set_read_timeout(WAIT).expect("a bounded wait");
         let from = smuggling.local_addr().expect("its address");
         let callers = std::thread::spawn(move || {
             let apart = b"POST /orders HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\
                 Transfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /smuggled HTTP/1.1\r\n\r\n";
             std::io::Write::write_all(&mut smuggling, apart).expect("sent");
-            let refused = net::http::read_response(&mut std::io::BufReader::new(&smuggling))
-                .expect("answered");
+            let refused =
+                net::http::read_response(&mut BufReader::new(&smuggling)).expect("answered");
             let next = Connections::new()
                 .exchange(&at, WAIT, Offer::Http11, &post(&at, b"after"))
                 .expect("answered");
@@ -655,8 +654,10 @@ mod tests {
         let said = callers.join().expect("callers");
         assert_eq!(said, (400, Some("close".to_string()), 202));
         let turned = inbound.turned_away();
-        assert_eq!(turned.callers.len(), 1, "{turned:?}");
-        assert_eq!(turned.callers[0].peer, from);
+        let [away] = turned.callers.as_slice() else {
+            panic!("one caller turned away: {turned:?}");
+        };
+        assert_eq!(away.peer, from);
     }
 
     #[test]
@@ -690,7 +691,7 @@ mod tests {
             let kept = pipelined.replace("Connection: close\r\n", "");
             std::io::Write::write_all(&mut stream, format!("{kept}{kept}").as_bytes())
                 .expect("both");
-            let mut reader = std::io::BufReader::new(stream);
+            let mut reader = BufReader::new(stream);
             let first = net::http::read_response(&mut reader).expect("first");
             let second = net::http::read_response(&mut reader).expect("second");
             (first.status, second.status)

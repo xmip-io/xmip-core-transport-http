@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// A Party's bytes are read with checked arithmetic and checked indexing.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Streams that arrive as HTTP request bodies. One request is one Stream.
 //!
@@ -20,6 +22,8 @@
 //!               answered request after request
 //! signed.rs     a request signed by the identity a Location presents,
 //!               and a signed request admitted at a far end
+//! bearer.rs     a bearer token in `Authorization`, presented by a near
+//!               end built with it and checked by its far end
 //! status.rs     the judgment of an answer's status, for the
 //!               technologies that ride on HTTP
 //! event_wire.rs
@@ -72,6 +76,8 @@
 //! **Built with its `declaration` feature alone** the crate is
 //! [`declaration`].
 
+#[cfg(feature = "default")]
+pub mod bearer;
 #[cfg(feature = "declaration")]
 pub mod declaration;
 #[cfg(feature = "default")]
@@ -92,9 +98,7 @@ pub mod signed;
 pub mod status;
 
 #[cfg(feature = "default")]
-use std::net::TcpListener;
-#[cfg(feature = "default")]
-use std::time::Duration;
+use std::{net::TcpListener, time::Duration};
 
 #[cfg(feature = "default")]
 use transport::error::Result;
@@ -110,9 +114,7 @@ use endpoint::{Connections, Offer};
 #[cfg(feature = "default")]
 use inbound::{Heard, Inbound};
 #[cfg(feature = "default")]
-use net::http::Request;
-#[cfg(feature = "default")]
-use net::{Endpoint, Schemes};
+use net::{Endpoint, Schemes, http::Request};
 
 #[cfg(feature = "default")]
 use xcore::settings::{Read, Settings};
@@ -127,7 +129,9 @@ pub struct HttpTransport {
     /// or a bare `host:port` a program gives.
     bind: String,
     timeout: Option<Duration>,
-    h2c: bool,
+    /// What a connection is opened offering: HTTP/2 in the clear too where
+    /// the Location says `h2c`.
+    offer: Offer,
     /// The connections kept to the endpoints this sends to.
     connections: Connections,
     /// The listener a Receive Location keeps, and its callers' connections.
@@ -144,7 +148,7 @@ impl HttpTransport {
         Self {
             bind: bind.into(),
             timeout: None,
-            h2c: false,
+            offer: Offer::Agreed,
             connections: Connections::new(),
             inbound: Inbound::new(),
             presenting: None,
@@ -156,7 +160,7 @@ impl HttpTransport {
     /// ALPN whatever this says.
     #[must_use]
     pub const fn speaking_h2c(mut self) -> Self {
-        self.h2c = true;
+        self.offer = Offer::PriorKnowledge;
         self
     }
 
@@ -282,10 +286,13 @@ impl HttpTransport {
         // The connect is bounded as well as the reads. This was a bare
         // connect until 2026-09-21, which waits on the operating system's
         // schedule, and longer still on a machine out of ephemeral ports.
-        let offer = Offer::agreed(self.h2c);
-        let answer =
-            self.connections
-                .exchange_from(&endpoint, self.timeout, offer, &request, outgoing)?;
+        let answer = self.connections.exchange_from(
+            &endpoint,
+            self.timeout,
+            self.offer,
+            &request,
+            outgoing,
+        )?;
 
         status::judge(
             "the server",
@@ -323,7 +330,7 @@ impl Configured for HttpTransport {
         Ok(transport)
     }
 
-    /// A Party's credential in `Authorization`, as its mechanism's presenter
+    /// A Party's secret in `Authorization`, as its mechanism's presenter
     /// says it; a send's TLS presents no client certificate.
     const FRAMES: &'static [Frame] = &[Frame::Authorization];
 
@@ -405,7 +412,7 @@ mod tests {
             ("timeout".to_string(), Given::Text("3s".to_string())),
         ];
         let built = HttpTransport::open("0.0.0.0:8080", Applies::Send, &given).expect("built");
-        assert!(built.h2c);
+        assert_eq!(built.offer, Offer::PriorKnowledge);
         assert_eq!(built.timeout, Some(Duration::from_secs(3)));
         let Err(refused) = HttpTransport::open("0.0.0.0:8080", Applies::Receive, &given) else {
             panic!("a Receive Location speaks no h2c of its own");
@@ -636,6 +643,11 @@ mod tests {
 
     /// The `Authorization` a loopback receiver saw on a send presenting
     /// `presenting` to its address as the user `user`, unanswered.
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test's helper: a step that fails fails the test, and the Option says only \
+                  whether the header came"
+    )]
     fn authorization_seen(presenting: transport::Presenting, user: &str) -> Option<String> {
         let receiver = HttpTransport::loopback();
         let address = receiver.listening().expect("bound").expect("listens");
@@ -671,8 +683,8 @@ mod tests {
         use transport::secured::Kept;
         let kept = std::sync::Arc::new(Kept::default());
         let password = Kept::drawn();
-        kept.set("partner-x.http", xcore::SecretKind::Password, &password);
-        let own = kept.presenting_in("partner-x.http", HttpTransport::OWN);
+        kept.set("party-x.http", xcore::SecretKind::Password, &password);
+        let own = kept.presenting_in("party-x.http", HttpTransport::OWN);
         assert_eq!(
             authorization_seen(own, "orders"),
             Some(format!("Basic {password}"))
@@ -683,12 +695,9 @@ mod tests {
     /// says it — a `bearer` one in `Bearer`, a `basic` one in `Basic` — and
     /// neither secret is said (ADR-0019, clause 3, amendment 2026-12-04).
     #[test]
-    fn a_partys_credential_is_presented_as_said_and_never_said_otherwise() {
+    fn a_partys_secret_is_presented_as_said_and_never_said_otherwise() {
         use transport::secured::Kept;
-        const BEARER: &[transport::Form] = &[transport::Form::new(
-            transport::Frame::Authorization,
-            "Bearer",
-        )];
+        const BEARER: &[Form] = &[Form::new(Frame::Authorization, "Bearer")];
         let kept = std::sync::Arc::new(Kept::default());
         let token = Kept::drawn();
         kept.set("party-x.token", xcore::SecretKind::Password, &token);
