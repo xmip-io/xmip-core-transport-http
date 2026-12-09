@@ -36,6 +36,7 @@ use xcore::lock::Locked;
 use net::http::{Request, Response, read_request_or_refuse, write_response};
 use net::http2::{Replayed, Server, sniff};
 use transport::answer::{Answer, Busy};
+use transport::configured::KeptEnd;
 use transport::deadline::Within;
 use transport::error::{Result, TransportError, classify};
 use transport::serving::{Open, Serving, Turn};
@@ -45,6 +46,22 @@ use transport::{Acknowledgement, Turned, Verdict};
 #[derive(Clone, Debug, Default)]
 pub struct Inbound {
     serving: Serving<Caller>,
+}
+
+/// What a technology receiving through this keeps for its Receive Location
+/// (`transport::configured::Configured::KEPT`): its serving wait.
+impl KeptEnd for Inbound {
+    fn turn_within(&mut self, turn: Duration) {
+        self.serving.turn_within(turn);
+    }
+
+    fn time_by(&mut self, clock: &Arc<dyn Clock>) {
+        self.serving.time_by(clock);
+    }
+
+    fn bound_by(&self, bind: &dyn Fn() -> Result<(TcpListener, String)>) -> Result<&str> {
+        self.serving.bound_by(bind)
+    }
 }
 
 /// What a technology made of one request.

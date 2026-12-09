@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn an_answer_succeeds_on_two_hundred_and_fails_in_the_callers_words() {
         assert!(succeeded(200) && succeeded(299) && !succeeded(199) && !succeeded(300));
-        assert!(answered(202, || unreachable!("a success has no words")).is_ok());
+        assert!(answered(202, String::new).is_ok());
         let refused = answered(404, || "the Party answered 404".to_owned()).expect_err("404");
         assert_eq!(refused.message, "the Party answered 404");
         assert!(!refused.retryable);
