@@ -8,6 +8,27 @@
 use net::http::Response;
 use transport::error::{Result, TransportError};
 
+/// Whether `status` is a success: 2xx.
+#[must_use]
+pub const fn succeeded(status: u16) -> bool {
+    matches!(status, 200..=299)
+}
+
+/// `Ok` where `status` is a success; anything else as a failure in the
+/// words `why` makes, retryable where the status says come back.
+///
+/// as2's and as4's receipts and msmq's queue each wrote this beside their
+/// own words until 2026-12-09.
+///
+/// # Errors
+/// Where the status is not 2xx.
+pub fn answered(status: u16, why: impl FnOnce() -> String) -> Result<()> {
+    succeeded(status).ok_or_else(|| TransportError {
+        message: why(),
+        retryable: retryable(status),
+    })
+}
+
 /// Whether `status` says come back.
 ///
 /// 5xx is the server's problem and may well pass on a second attempt. 4xx
@@ -36,7 +57,7 @@ pub fn judge(
     code: impl FnOnce(&Response) -> String,
     retryable_code: impl FnOnce(&str) -> bool,
 ) -> Result<Response> {
-    if (200..300).contains(&response.status) {
+    if succeeded(response.status) {
         return Ok(response);
     }
     let code = code(&response);
@@ -76,5 +97,15 @@ mod tests {
         })
         .expect_err("slow down");
         assert!(slow.retryable, "the technology's own code is honored");
+    }
+
+    #[test]
+    fn an_answer_succeeds_on_two_hundred_and_fails_in_the_callers_words() {
+        assert!(succeeded(200) && succeeded(299) && !succeeded(199) && !succeeded(300));
+        assert!(answered(202, String::new).is_ok());
+        let refused = answered(404, || "the Party answered 404".to_owned()).expect_err("404");
+        assert_eq!(refused.message, "the Party answered 404");
+        assert!(!refused.retryable);
+        assert!(answered(503, String::new).expect_err("503").retryable);
     }
 }

@@ -1,4 +1,9 @@
 #![forbid(unsafe_code)]
+// A Party's bytes are read with checked arithmetic and checked indexing.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! Streams that arrive as HTTP request bodies. One request is one Stream.
 //!
@@ -17,9 +22,13 @@
 //!               the header a keyed send carries its deduplication key in
 //! inbound.rs    what a Receive Location keeps between receives: its
 //!               listener, and the connections its callers keep open,
-//!               answered request after request
+//!               answered request after request (inbound/reply.rs, the
+//!               answer one caller waits for)
+//! loopback.rs   the transport as its own far end
 //! signed.rs     a request signed by the identity a Location presents,
 //!               and a signed request admitted at a far end
+//! bearer.rs     a bearer token in `Authorization`, presented by a near
+//!               end built with it and checked by its far end
 //! status.rs     the judgment of an answer's status, for the
 //!               technologies that ride on HTTP
 //! event_wire.rs
@@ -72,6 +81,8 @@
 //! **Built with its `declaration` feature alone** the crate is
 //! [`declaration`].
 
+#[cfg(feature = "default")]
+pub mod bearer;
 #[cfg(feature = "declaration")]
 pub mod declaration;
 #[cfg(feature = "default")]
@@ -85,6 +96,8 @@ pub mod idempotency;
 #[cfg(feature = "default")]
 pub mod inbound;
 #[cfg(feature = "default")]
+mod loopback;
+#[cfg(feature = "default")]
 pub mod server;
 #[cfg(feature = "default")]
 pub mod signed;
@@ -92,27 +105,21 @@ pub mod signed;
 pub mod status;
 
 #[cfg(feature = "default")]
-use std::net::TcpListener;
-#[cfg(feature = "default")]
-use std::time::Duration;
+use std::{net::TcpListener, time::Duration};
 
 #[cfg(feature = "default")]
 use transport::error::Result;
 #[cfg(feature = "default")]
-use transport::listening::Listening;
-#[cfg(feature = "default")]
-use transport::loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback};
-#[cfg(feature = "default")]
-use transport::{ArrivalIdentity, Arrived, Configured, Directions, Form, Frame, Taken, Transport};
+use transport::{
+    Arrived, Configured, Directions, Form, Frame, Taken, Transport, configured::Keeping,
+};
 
 #[cfg(feature = "default")]
 use endpoint::{Connections, Offer};
 #[cfg(feature = "default")]
 use inbound::{Heard, Inbound};
 #[cfg(feature = "default")]
-use net::http::Request;
-#[cfg(feature = "default")]
-use net::{Endpoint, Schemes};
+use net::{Endpoint, Schemes, http::Request};
 
 #[cfg(feature = "default")]
 use xcore::settings::{Read, Settings};
@@ -121,13 +128,15 @@ use xcore::settings::{Read, Settings};
 pub use idempotency::{IDEMPOTENCY_KEY, idempotency_key};
 
 #[cfg(feature = "default")]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct HttpTransport {
     /// Where a Receive Location listens: the address it was entered with,
     /// or a bare `host:port` a program gives.
     bind: String,
     timeout: Option<Duration>,
-    h2c: bool,
+    /// What a connection is opened offering: HTTP/2 in the clear too where
+    /// the Location says `h2c`.
+    offer: Offer,
     /// The connections kept to the endpoints this sends to.
     connections: Connections,
     /// The listener a Receive Location keeps, and its callers' connections.
@@ -144,7 +153,7 @@ impl HttpTransport {
         Self {
             bind: bind.into(),
             timeout: None,
-            h2c: false,
+            offer: Offer::Agreed,
             connections: Connections::new(),
             inbound: Inbound::new(),
             presenting: None,
@@ -156,7 +165,7 @@ impl HttpTransport {
     /// ALPN whatever this says.
     #[must_use]
     pub const fn speaking_h2c(mut self) -> Self {
-        self.h2c = true;
+        self.offer = Offer::PriorKnowledge;
         self
     }
 
@@ -282,10 +291,13 @@ impl HttpTransport {
         // The connect is bounded as well as the reads. This was a bare
         // connect until 2026-09-21, which waits on the operating system's
         // schedule, and longer still on a machine out of ephemeral ports.
-        let offer = Offer::agreed(self.h2c);
-        let answer =
-            self.connections
-                .exchange_from(&endpoint, self.timeout, offer, &request, outgoing)?;
+        let answer = self.connections.exchange_from(
+            &endpoint,
+            self.timeout,
+            self.offer,
+            &request,
+            outgoing,
+        )?;
 
         status::judge(
             "the server",
@@ -323,7 +335,7 @@ impl Configured for HttpTransport {
         Ok(transport)
     }
 
-    /// A Party's credential in `Authorization`, as its mechanism's presenter
+    /// A Party's secret in `Authorization`, as its mechanism's presenter
     /// says it; a send's TLS presents no client certificate.
     const FRAMES: &'static [Frame] = &[Frame::Authorization];
 
@@ -338,11 +350,14 @@ impl Configured for HttpTransport {
         Ok(self)
     }
 
-    /// Each caller's turn on a Receive Location taking at most `turn`.
-    fn turning_within(mut self, turn: Duration) -> Self {
-        self.inbound = self.inbound.turning_within(turn);
-        self
-    }
+    /// The listener every receive takes from, bound at the address the
+    /// Location was entered with ([`HttpTransport::bind`]), and each
+    /// caller's turn on it.
+    const KEPT: Option<Keeping<Self>> = Some(Keeping {
+        kept: |me| &me.inbound,
+        kept_mut: |me| &mut me.inbound,
+        bind: Self::bind,
+    });
 
     /// Each caller's turn, and an HTTP/2 peer's frames in a span, both
     /// ways, counted on `clock`.
@@ -351,49 +366,12 @@ impl Configured for HttpTransport {
         self.connections = self.connections.timed_by(clock);
         self
     }
-
-    /// The listener every receive takes from, bound at the address the
-    /// Location was entered with ([`HttpTransport::bind`]), and where it is.
-    fn listening(&self) -> Result<Option<&str>> {
-        self.inbound.bound(|| self.bind()).map(Some)
-    }
-}
-
-#[cfg(feature = "default")]
-impl HttpTransport {
-    /// Both ends on this machine: an ephemeral local port, the loopback
-    /// timeout on the accept, the connect and the reads.
-    #[must_use]
-    pub fn loopback() -> Self {
-        Self::new("127.0.0.1:0").timing_out_after(LOOPBACK_TIMEOUT)
-    }
-}
-
-#[cfg(feature = "default")]
-impl Loopback for HttpTransport {
-    /// The peer, and the request line: what every request says of its
-    /// sender before any header does (`server::arrived`).
-    fn arrival_identity(&self) -> ArrivalIdentity {
-        server::REQUEST
-    }
-
-    /// A bound listener waiting for its one request.
-    fn far_end(&self) -> Result<Box<dyn FarEnd>> {
-        let transport = self.clone();
-        Ok(Box::new(Listening::new(
-            move |listener: &TcpListener| transport.accept_one(listener),
-            self.bind()?,
-        )))
-    }
-
-    fn send_to(&self, address: &str, payload: &[u8]) -> Result<()> {
-        Self::loopback().send(&format!("http://{address}/round-trip"), payload)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transport::loopback::{LOOPBACK_TIMEOUT, Loopback};
     use xcore::settings::Applies;
 
     #[test]
@@ -405,7 +383,7 @@ mod tests {
             given("timeout", "3s"),
         ];
         let built = HttpTransport::open("0.0.0.0:8080", Applies::Send, &given).expect("built");
-        assert!(built.h2c);
+        assert_eq!(built.offer, Offer::PriorKnowledge);
         assert_eq!(built.timeout, Some(Duration::from_secs(3)));
         let Err(refused) = HttpTransport::open("0.0.0.0:8080", Applies::Receive, &given) else {
             panic!("a Receive Location speaks no h2c of its own");
@@ -636,6 +614,11 @@ mod tests {
 
     /// The `Authorization` a loopback receiver saw on a send presenting
     /// `presenting` to its address as the user `user`, unanswered.
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test's helper: a step that fails fails the test, and the Option says only \
+                  whether the header came"
+    )]
     fn authorization_seen(presenting: transport::Presenting, user: &str) -> Option<String> {
         let receiver = HttpTransport::loopback();
         let address = receiver.listening().expect("bound").expect("listens");
@@ -647,6 +630,10 @@ mod tests {
         let mut arrived = receiver.receive().expect("received").remove(0);
         let headers = arrived.take_headers();
         drop(arrived);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the arrival was let go unanswered: the send's outcome is not what this reads"
+        )]
         let _ = posting.join().expect("thread");
         headers
             .fields()
@@ -667,8 +654,8 @@ mod tests {
         use transport::secured::Kept;
         let kept = std::sync::Arc::new(Kept::default());
         let password = Kept::drawn();
-        kept.set("partner-x.http", xcore::SecretKind::Password, &password);
-        let own = kept.presenting_in("partner-x.http", HttpTransport::OWN);
+        kept.set("party-x.http", xcore::SecretKind::Password, &password);
+        let own = kept.presenting_in("party-x.http", HttpTransport::OWN);
         assert_eq!(
             authorization_seen(own, "orders"),
             Some(format!("Basic {password}"))
@@ -679,12 +666,9 @@ mod tests {
     /// says it — a `bearer` one in `Bearer`, a `basic` one in `Basic` — and
     /// neither secret is said (ADR-0019, clause 3, amendment 2026-12-04).
     #[test]
-    fn a_partys_credential_is_presented_as_said_and_never_said_otherwise() {
+    fn a_partys_secret_is_presented_as_said_and_never_said_otherwise() {
         use transport::secured::Kept;
-        const BEARER: &[transport::Form] = &[transport::Form::new(
-            transport::Frame::Authorization,
-            "Bearer",
-        )];
+        const BEARER: &[Form] = &[Form::new(Frame::Authorization, "Bearer")];
         let kept = std::sync::Arc::new(Kept::default());
         let token = Kept::drawn();
         kept.set("party-x.token", xcore::SecretKind::Password, &token);

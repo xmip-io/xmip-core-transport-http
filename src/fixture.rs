@@ -2,11 +2,17 @@
 //! and the technologies riding on HTTP test against, written once
 //! (`test-support`; `doc/governance/rust-style.md` section 5c): never a
 //! production build.
+#![expect(
+    clippy::expect_used,
+    reason = "a test's far end: a step that fails fails the test that stood it up, as each \
+              function's Panics says"
+)]
 
 use std::io::{BufReader, Read};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+use std::thread::JoinHandle;
 
 use net::http::{Request, Response};
 use transport::admit::{Admit, Admitting, Answer, Opening};
@@ -22,6 +28,10 @@ use transport::{Form, Outgoing, socket};
 /// When a connection is not accepted, its first bytes cannot be read, or
 /// an HTTP/1.1 answer cannot be written: a test's far end, failing it.
 #[must_use]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "counts the requests one test sends, never near usize::MAX"
+)]
 pub fn keeping(listener: &TcpListener, connections: usize) -> (usize, usize) {
     let mut answered = 0;
     for _ in 0..connections {
@@ -31,6 +41,11 @@ pub fn keeping(listener: &TcpListener, connections: usize) -> (usize, usize) {
         if h2 {
             // Served until the near end lets the connection go, on a
             // clock that never moves: no span of its frames ends.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a near end letting the connection go ends the serving; what it \
+                          answered is counted, and how it ended is not what this reads"
+            )]
             let _ = net::http2::serve(replayed, Box::new(|| 0), |_| {
                 answered += 1;
                 Response::new(204)
@@ -75,13 +90,13 @@ pub fn drained(listener: &TcpListener, requests: usize) -> Vec<Drained> {
         let mut reader = BufReader::new(&stream);
         while taken.len() < requests {
             let head = net::head::read_head(&mut reader).expect("a head");
-            let Some(line) = head.first() else {
+            let Some((line, fields)) = head.split_first() else {
                 break;
             };
             let mut words = line.split(' ');
             let method = words.next().unwrap_or_default().to_string();
             let (path, query) = net::http::split_target(words.next().unwrap_or_default());
-            let headers = net::head::fields(&head[1..]).expect("its fields");
+            let headers = net::head::fields(fields).expect("its fields");
             let request = Request {
                 method,
                 path,
@@ -144,6 +159,34 @@ pub fn sent(length: u64, send: impl FnOnce(&str, Outgoing<'_>) -> transport::Res
         opens: opens.into_inner(),
         drained,
     }
+}
+
+/// A far end's `session` serving `requests` requests on `listener`, on a
+/// thread of its own, each as `serve_one` serves it, and handing back the
+/// session and what each request was once all are served: the far end a
+/// technology riding on HTTP tests its near end against. Five technologies
+/// each wrote this until 2026-12-09.
+///
+/// # Panics
+///
+/// On the serving thread, where a request is not served: the test that
+/// joins it fails.
+pub fn serving<S, E>(
+    mut session: S,
+    listener: TcpListener,
+    requests: usize,
+    mut serve_one: impl FnMut(&mut S, &TcpListener) -> transport::Result<E> + Send + 'static,
+) -> JoinHandle<(S, Vec<E>)>
+where
+    S: Send + 'static,
+    E: Send + 'static,
+{
+    std::thread::spawn(move || {
+        let events = (0..requests)
+            .map(|_| serve_one(&mut session, &listener).expect("each request should be served"))
+            .collect();
+        (session, events)
+    })
 }
 
 /// A far end's admission standing in for a signing mechanism's module,

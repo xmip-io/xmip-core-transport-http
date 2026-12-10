@@ -36,7 +36,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use xcore::{Clock, SystemClock};
+use xcore::Clock;
 
 use net::Endpoint;
 use net::http::{Request, Response, Streamed, Version};
@@ -132,6 +132,17 @@ pub struct Opened {
     pub socket: TcpStream,
 }
 
+/// The version and the socket: the connection itself, plain or in TLS, has
+/// nothing to show.
+impl std::fmt::Debug for Opened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Opened")
+            .field("version", &self.version)
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Open a connection to `endpoint` as [`connect`] does, and the version it
 /// speaks: over TLS what ALPN agreed of what `offer` offered; in the clear
 /// HTTP/2 where `offer` knows it beforehand, and HTTP/1.1 otherwise.
@@ -144,7 +155,7 @@ pub fn open(endpoint: &Endpoint, timeout: Option<Duration>, offer: Offer) -> Res
         .try_clone()
         .map_err(|e| transport::error::classify("keeping the socket", &e))?;
     let (connection, version) = if endpoint.secure() {
-        secure(endpoint.host(), tcp, offer != Offer::Http11)?
+        secure(endpoint.host(), tcp, offer)?
     } else if offer == Offer::PriorKnowledge {
         (Box::new(tcp) as Box<dyn Connection>, Version::Http2)
     } else {
@@ -214,8 +225,17 @@ impl Default for Connections {
     fn default() -> Self {
         Self {
             pool: Pool::default(),
-            clock: Arc::new(SystemClock),
+            clock: crate::server::system_clock(),
         }
+    }
+}
+
+/// The pool, by how many it opened: a Clock has nothing to show.
+impl std::fmt::Debug for Connections {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connections")
+            .field("pool", &self.pool)
+            .finish_non_exhaustive()
     }
 }
 
@@ -336,9 +356,9 @@ cfg_select! {
         fn secure(
             host: &str,
             tcp: TcpStream,
-            offer: bool,
+            offer: Offer,
         ) -> Result<(Box<dyn Connection>, Version)> {
-            if !offer {
+            if offer == Offer::Http11 {
                 return Ok((Box::new(tls::client(host, tcp)?), Version::Http11));
             }
             let offered = [Version::Http2.alpn(), Version::Http11.alpn()];
@@ -351,7 +371,7 @@ cfg_select! {
         fn secure(
             _host: &str,
             tcp: TcpStream,
-            _offer: bool,
+            _offer: Offer,
         ) -> Result<(Box<dyn Connection>, Version)> {
             drop(tcp);
             Err(transport::error::protocol_error(

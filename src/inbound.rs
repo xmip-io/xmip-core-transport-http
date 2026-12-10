@@ -25,21 +25,26 @@
 //! AS2, AS4, SNS's subscription, Event Grid's webhook, MSMQ, Peppol —
 //! receives through this.
 
+mod reply;
+
 use std::io::BufReader;
 use std::mem;
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use xcore::Clock;
 use xcore::lock::Locked;
 
-use net::http::{Request, Response, read_request_or_refuse, write_response};
+use net::http::{Request, Response, read_request_or_refuse};
 use net::http2::{Replayed, Server, sniff};
+use transport::Turned;
 use transport::answer::{Answer, Busy};
+use transport::configured::KeptEnd;
 use transport::deadline::Within;
 use transport::error::{Result, TransportError, classify};
 use transport::serving::{Open, Serving, Turn};
-use transport::{Acknowledgement, Turned, Verdict};
+
+pub use reply::Reply;
 
 /// A Receive Location's listener and the connections kept open on it.
 #[derive(Clone, Debug, Default)]
@@ -47,7 +52,24 @@ pub struct Inbound {
     serving: Serving<Caller>,
 }
 
+/// What a technology receiving through this keeps for its Receive Location
+/// (`transport::configured::Configured::KEPT`): its serving wait.
+impl KeptEnd for Inbound {
+    fn turn_within(&mut self, turn: Duration) {
+        self.serving.turn_within(turn);
+    }
+
+    fn time_by(&mut self, clock: &Arc<dyn Clock>) {
+        self.serving.time_by(clock);
+    }
+
+    fn bound_by(&self, bind: &dyn Fn() -> Result<(TcpListener, String)>) -> Result<&str> {
+        self.serving.bound_by(bind)
+    }
+}
+
 /// What a technology made of one request.
+#[derive(Debug)]
 pub enum Heard<T> {
     /// Not a Stream — a handshake, a refusal of what is not the protocol's
     /// message: answered now with the response.
@@ -163,85 +185,6 @@ impl Inbound {
     }
 }
 
-/// The answer one caller waits for: given once, after the receive cycle.
-/// Dropped unanswered, it lets the caller go — the connection is shut
-/// ([`Answer`]) — so a caller is never left holding a request nobody will
-/// answer.
-pub struct Reply {
-    line: Arc<Mutex<Line>>,
-    /// The connection held for the answer, busy until it is given.
-    answer: Answer,
-    /// The HTTP/2 stream the request came on; `None` is HTTP/1.1.
-    stream: Option<u32>,
-    /// Whether the caller said this request is its last.
-    last: bool,
-}
-
-impl Reply {
-    /// Answer the caller with `response`.
-    ///
-    /// # Errors
-    /// Where the connection broke before the answer was written.
-    pub fn answer(self, response: &Response) -> Result<()> {
-        let Self {
-            line,
-            answer,
-            stream,
-            last,
-        } = self;
-        answer.with(|probe| written(&line, probe, stream, last, response))
-    }
-
-    /// The acknowledgement an arrival carries: the caller is answered with
-    /// what `answer` makes of the verdict.
-    #[must_use]
-    pub fn acknowledgement(
-        self,
-        answer: impl FnOnce(Verdict) -> Response + Send + 'static,
-    ) -> Acknowledgement {
-        Acknowledgement::deferred(move |verdict| self.answer(&answer(verdict)))
-    }
-}
-
-/// `response` written on `line` in the version it speaks — on the HTTP/2
-/// `stream`, or HTTP/1.1 where there is none — and the connection shut by
-/// `probe` where the caller said this request is its `last` or the
-/// response closes it.
-fn written(
-    line: &Mutex<Line>,
-    probe: &TcpStream,
-    stream: Option<u32>,
-    last: bool,
-    response: &Response,
-) -> Result<()> {
-    let mut line = line.locked();
-    match (&mut line.speaking, stream) {
-        (Speaking::One(reader), None) => {
-            let mut response = response.clone();
-            if !last && response.header_value("connection").is_none() {
-                response = response.header("Connection", "keep-alive");
-            }
-            write_response(reader.get_mut(), &response)?;
-            if last || closes(response.header_value("connection")) {
-                line.speaking = Speaking::Spent;
-                drop(probe.shutdown(Shutdown::Both));
-            }
-            Ok(())
-        }
-        (Speaking::Two(server), Some(stream)) => Ok(server.respond(stream, response)?),
-        _ => Ok(()),
-    }
-}
-
-impl std::fmt::Debug for Reply {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Reply")
-            .field("stream", &self.stream)
-            .field("last", &self.last)
-            .finish_non_exhaustive()
-    }
-}
-
 /// One caller's connection, and the version it speaks once its first
 /// octets say. Shared with the [`Reply`] its request waits on.
 struct Caller {
@@ -307,12 +250,12 @@ impl Caller {
     /// One turn: the version told where it is not yet, then one request
     /// taken — answered now, or left waiting on its [`Reply`].
     fn turn<T>(
-        &mut self,
+        &self,
         hear: &mut impl FnMut(Request, SocketAddr) -> Heard<T>,
     ) -> Result<Turn<(T, Option<Reply>)>> {
         let mut line = self.line.locked();
         if matches!(line.speaking, Speaking::Unheard(_))
-            && let Speaking::Unheard(mut stream) = mem::replace(&mut line.speaking, Speaking::Spent)
+            && let Speaking::Unheard(stream) = mem::replace(&mut line.speaking, Speaking::Spent)
         {
             // A caller that connected and closed without a word — a poke,
             // a pool that opened ahead — has hung up, not failed.
@@ -349,7 +292,7 @@ impl Caller {
             Heard::Answered(taken, response) => {
                 let reply = self.reply(stream, last)?;
                 drop(line);
-                reply.answer(&response)?;
+                reply.answer(response)?;
                 (taken, None)
             }
             Heard::Waiting(taken) => (taken, Some(self.reply(stream, last)?)),
@@ -357,7 +300,7 @@ impl Caller {
                 let reply = self.reply(stream, true)?;
                 drop(line);
                 // Answered or not, the caller is let go for why.
-                drop(reply.answer(&response));
+                drop(reply.answer(response));
                 return Err(why);
             }
         };
@@ -416,7 +359,7 @@ mod tests {
     /// The next request, answered `202`.
     fn accepted(inbound: &Inbound) -> Result<(Vec<u8>, SocketAddr)> {
         let (taken, reply) = inbound.next(WAIT, waiting)?;
-        reply.expect("waiting").answer(&Response::new(202))?;
+        reply.expect("waiting").answer(Response::new(202))?;
         Ok(taken)
     }
 
@@ -469,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_kept_http_1_connection_carries_every_request() {
-        requests_on_kept_connections(Offer::agreed(false));
+        requests_on_kept_connections(Offer::Agreed);
     }
 
     #[test]
@@ -479,7 +422,7 @@ mod tests {
 
     #[test]
     fn the_caller_waits_for_the_verdict_and_hears_it() {
-        for offer in [Offer::agreed(false), Offer::PriorKnowledge] {
+        for offer in [Offer::Agreed, Offer::PriorKnowledge] {
             let inbound = Inbound::new();
             let binds = AtomicUsize::new(0);
             let address = bound(&inbound, &binds);
@@ -499,7 +442,7 @@ mod tests {
             assert!(!caller.is_finished(), "nothing answered before the verdict");
             reply
                 .expect("waiting")
-                .answer(&Response::new(503))
+                .answer(Response::new(503))
                 .expect("refused");
             assert_eq!(accepted(&inbound).expect("two").0, b"two");
             assert_eq!(caller.join().expect("caller"), (503, 202));
@@ -533,7 +476,7 @@ mod tests {
         let binds = AtomicUsize::new(0);
         let address = bound(&inbound, &binds);
         let at = Endpoint::parse(&format!("http://{address}/orders")).expect("parsed");
-        let mut breaching = std::net::TcpStream::connect(&address).expect("connect");
+        let mut breaching = TcpStream::connect(&address).expect("connect");
         breaching.set_read_timeout(WAIT).expect("a bounded wait");
         let from = breaching.local_addr().expect("its address");
         // A head past the longest line read, never ended: no request. The
@@ -550,8 +493,10 @@ mod tests {
         assert_eq!(accepted(&inbound).expect("the next caller").0, b"after");
         assert_eq!(callers.join().expect("callers"), 202);
         let turned = inbound.turned_away();
-        assert_eq!(turned.callers.len(), 1, "{turned:?}");
-        assert_eq!(turned.callers[0].peer, from);
+        let [away] = turned.callers.as_slice() else {
+            panic!("one caller turned away: {turned:?}");
+        };
+        assert_eq!(away.peer, from);
         assert!(inbound.turned_away().is_empty(), "taken once");
     }
 
@@ -562,11 +507,11 @@ mod tests {
         // Location waits as long as it takes — and every caller behind it.
         let turn = Duration::from_millis(200);
         let inbound = Inbound::new().turning_within(turn);
-        assert_eq!(inbound.clone().turn(), turn);
+        assert_eq!(inbound.turn(), turn);
         let binds = AtomicUsize::new(0);
         let address = bound(&inbound, &binds);
         let at = Endpoint::parse(&format!("http://{address}/orders")).expect("parsed");
-        let mut stopped = std::net::TcpStream::connect(&address).expect("connect");
+        let mut stopped = TcpStream::connect(&address).expect("connect");
         let from = stopped.local_addr().expect("its address");
         let half = b"POST /orders HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-";
         std::io::Write::write_all(&mut stopped, half).expect("half a head");
@@ -582,9 +527,11 @@ mod tests {
         assert!(took < Duration::from_secs(3), "served after {took:?}");
         assert_eq!(caller.join().expect("caller"), 202);
         let turned = inbound.turned_away();
-        assert_eq!(turned.callers.len(), 1, "{turned:?}");
-        assert_eq!(turned.callers[0].peer, from);
-        assert!(turned.callers[0].why.message.contains("turn"), "{turned:?}");
+        let [away] = turned.callers.as_slice() else {
+            panic!("one caller turned away: {turned:?}");
+        };
+        assert_eq!(away.peer, from);
+        assert!(away.why.message.contains("turn"), "{turned:?}");
         drop(stopped);
     }
 
@@ -614,18 +561,17 @@ mod tests {
         assert_eq!(taken.0, b"ours");
         reply
             .expect("waiting")
-            .answer(&Response::new(202))
+            .answer(Response::new(202))
             .expect("answered");
         assert_eq!(
             callers.join().expect("callers"),
             (400, b"not ours".to_vec(), 202)
         );
         let turned = inbound.turned_away();
-        assert_eq!(turned.callers.len(), 1, "{turned:?}");
-        assert_eq!(
-            turned.callers[0].why.message,
-            "not this technology's message"
-        );
+        let [away] = turned.callers.as_slice() else {
+            panic!("one caller turned away: {turned:?}");
+        };
+        assert_eq!(away.why.message, "not this technology's message");
     }
 
     #[test]
@@ -636,15 +582,15 @@ mod tests {
         let binds = AtomicUsize::new(0);
         let address = bound(&inbound, &binds);
         let at = Endpoint::parse(&format!("http://{address}/orders")).expect("parsed");
-        let mut smuggling = std::net::TcpStream::connect(&address).expect("connect");
+        let mut smuggling = TcpStream::connect(&address).expect("connect");
         smuggling.set_read_timeout(WAIT).expect("a bounded wait");
         let from = smuggling.local_addr().expect("its address");
         let callers = std::thread::spawn(move || {
             let apart = b"POST /orders HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\
                 Transfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /smuggled HTTP/1.1\r\n\r\n";
             std::io::Write::write_all(&mut smuggling, apart).expect("sent");
-            let refused = net::http::read_response(&mut std::io::BufReader::new(&smuggling))
-                .expect("answered");
+            let refused =
+                net::http::read_response(&mut BufReader::new(&smuggling)).expect("answered");
             let next = Connections::new()
                 .exchange(&at, WAIT, Offer::Http11, &post(&at, b"after"))
                 .expect("answered");
@@ -655,8 +601,10 @@ mod tests {
         let said = callers.join().expect("callers");
         assert_eq!(said, (400, Some("close".to_string()), 202));
         let turned = inbound.turned_away();
-        assert_eq!(turned.callers.len(), 1, "{turned:?}");
-        assert_eq!(turned.callers[0].peer, from);
+        let [away] = turned.callers.as_slice() else {
+            panic!("one caller turned away: {turned:?}");
+        };
+        assert_eq!(away.peer, from);
     }
 
     #[test]
@@ -690,7 +638,7 @@ mod tests {
             let kept = pipelined.replace("Connection: close\r\n", "");
             std::io::Write::write_all(&mut stream, format!("{kept}{kept}").as_bytes())
                 .expect("both");
-            let mut reader = std::io::BufReader::new(stream);
+            let mut reader = BufReader::new(stream);
             let first = net::http::read_response(&mut reader).expect("first");
             let second = net::http::read_response(&mut reader).expect("second");
             (first.status, second.status)

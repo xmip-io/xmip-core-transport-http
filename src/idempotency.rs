@@ -11,7 +11,7 @@ pub const IDEMPOTENCY_KEY: &str = "Idempotency-Key";
 /// is keyed by is a UUID and needs neither.
 #[must_use]
 pub fn idempotency_key(key: &str) -> String {
-    let mut value = String::with_capacity(key.len() + 2);
+    let mut value = String::with_capacity(key.len().saturating_add(2));
     value.push('"');
     for character in key.chars() {
         if matches!(character, '"' | '\\') {

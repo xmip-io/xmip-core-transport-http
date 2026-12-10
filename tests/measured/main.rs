@@ -19,7 +19,6 @@
 //! The last two round by round beside a plain wake, the fastest of five
 //! (`xcore::latency::Rounds`).
 
-use std::fs;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -38,7 +37,6 @@ use xmip_core_transport_http::HttpTransport;
 use xmip_core_transport_http::endpoint::{Connections, Offer};
 use xmip_core_transport_http::fixture::keeping;
 
-#[allow(dead_code)]
 #[path = "../event_wire/fixture.rs"]
 mod fixture;
 
@@ -148,7 +146,7 @@ fn an_event_reaches_the_webhook_within_a_millisecond_apart_from_load() {
         let event = published();
         let from = ProcessorTime::process();
         let sent = Instant::now();
-        let _ = hub.publish(event);
+        assert_eq!(hub.publish(event), 1, "the subscription took it");
         let (arrived, _, _) = told.recv_timeout(Duration::from_secs(5)).expect("posted");
         rounds.took.push(arrived - sent);
         rounds.worked.push(from.elapsed());
@@ -156,5 +154,4 @@ fn an_event_reaches_the_webhook_within_a_millisecond_apart_from_load() {
     }
     forwarding.join().expect("forwarded");
     rounds.hold("publish to the HTTP webhook");
-    let _ = fs::remove_dir_all(&at);
 }

@@ -16,7 +16,7 @@ use net::Endpoint;
 use net::http::Request;
 use net::http::signing::challenge;
 use transport::admit::{Admit, Answer, Opening};
-use transport::error::{Result, TransportError, protocol_error};
+use transport::error::{Result, TransportError, fitting, protocol_error};
 use transport::{Channel, Frame, Presenting, Step};
 
 /// The identity a Location presents in `Authorization`, each request signed
@@ -120,7 +120,10 @@ pub fn admitted(
             "a request signed by {scheme}, which this far end does not take"
         )));
     };
-    let length = u64::try_from(request.body.len()).unwrap_or(u64::MAX);
+    let length: u64 = fitting(
+        request.body.len(),
+        "a request whose body's length is past 64 bits",
+    )?;
     match admitting.step(&challenge(scope, request, length)?) {
         Answer::Admitted { user, .. } => Ok(user),
         Answer::Refused(why) => Err(protocol_error(why)),
@@ -155,12 +158,12 @@ mod tests {
 
     fn kept(value: &str) -> Arc<Kept> {
         let kept = Arc::new(Kept::default());
-        kept.set("partner-x.key", SecretKind::Password, value);
+        kept.set("party-x.key", SecretKind::Password, value);
         kept
     }
 
     fn signer(kept: &Arc<Kept>) -> Signer {
-        let presenting = kept.presenting_in("partner-x.key", FORMS);
+        let presenting = kept.presenting_in("party-x.key", FORMS);
         Signer::new(Some(presenting), "acct", &endpoint(), "http")
     }
 
@@ -175,7 +178,7 @@ mod tests {
         let gate = admitting(FORM, "acct", "drawn-key");
         let user = admitted(gate.as_ref(), "", &signed, Channel::clear()).expect("admitted");
         assert_eq!(user, "acct");
-        kept.set("partner-x.key", SecretKind::Password, "rotated");
+        kept.set("party-x.key", SecretKind::Password, "rotated");
         let rotated = signer(&kept).sign("", request(), 3).expect("signed");
         let refused =
             admitted(gate.as_ref(), "", &rotated, Channel::clear()).expect_err("another secret");
@@ -202,7 +205,7 @@ mod tests {
     fn an_identity_in_no_authorization_form_and_a_scope_of_two_lines_are_refused() {
         let kept = kept("drawn-key");
         let read_as_held = Signer::new(
-            Some(kept.presenting("partner-x.key")),
+            Some(kept.presenting("party-x.key")),
             "acct",
             &endpoint(),
             "http",

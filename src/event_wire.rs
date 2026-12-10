@@ -1,6 +1,6 @@
-//! Wire events over HTTP, as the standard they follow (`CloudEvents` 1.0)
-//! binds them: the webhook the event capability forwards a
-//! subscription to (ADR-0065 clause 3), and the read side a receiving
+//! Events over HTTP in the Event wire form, as the standard it follows
+//! binds them (ADR-0065 clause 3, which names it): the webhook the event
+//! capability forwards a subscription to, and the read side a receiving
 //! Xmip turns a request back into an event with.
 //!
 //! **The HTTP protocol binding's rules are here** ([`HttpEventRules`], 1.0.2):
@@ -92,9 +92,12 @@ impl Rules for HttpEventRules {
         }
         let bytes =
             decode_strict(value.as_bytes()).map_err(|error| EventError::new(error.to_string()))?;
-        String::from_utf8(bytes)
-            .map(Cow::Owned)
-            .map_err(|_| EventError::new("a header that is not UTF-8 once decoded"))
+        String::from_utf8(bytes).map(Cow::Owned).map_err(|error| {
+            EventError::new(format!(
+                "a header that is not UTF-8 once decoded: {}",
+                error.utf8_error()
+            ))
+        })
     }
 }
 
@@ -108,7 +111,7 @@ fn plain(byte: u8) -> bool {
 pub struct Webhook {
     endpoint: Endpoint,
     authorization: Option<String>,
-    h2c: bool,
+    offer: Offer,
 }
 
 impl Webhook {
@@ -120,7 +123,7 @@ impl Webhook {
         Ok(Self {
             endpoint: Endpoint::parse(url)?,
             authorization: None,
-            h2c: false,
+            offer: Offer::Agreed,
         })
     }
 
@@ -136,7 +139,7 @@ impl Webhook {
     /// Speak HTTP/2 to an `http://` webhook by prior knowledge.
     #[must_use]
     pub const fn speaking_h2c(mut self) -> Self {
-        self.h2c = true;
+        self.offer = Offer::PriorKnowledge;
         self
     }
 
@@ -159,6 +162,7 @@ impl Webhook {
 
 /// The HTTP wire: each Party's webhook, and the connections kept open to
 /// them.
+#[derive(Debug)]
 pub struct EventWire {
     webhooks: BTreeMap<PartyId, Webhook>,
     timeout: Option<Duration>,
@@ -206,7 +210,7 @@ impl Wire for EventWire {
         let answer = self.connections.exchange(
             &webhook.endpoint,
             self.timeout,
-            Offer::agreed(webhook.h2c),
+            webhook.offer,
             &webhook.request(carried),
         )?;
         status::judge(
@@ -219,36 +223,31 @@ impl Wire for EventWire {
     }
 }
 
-/// What `request` carries, for [`HttpEventRules`] to read a `WireEvent`
-/// from: its `Content-Type` as the content type, every other header as it
-/// came, its body.
+/// What `request` carries, taken, for [`HttpEventRules`] to read a
+/// `WireEvent` from: its `Content-Type` as the content type, every other
+/// header as it came, its body.
 #[must_use]
-pub fn carried(request: &Request) -> Carried {
+pub fn carried(request: Request) -> Carried {
+    let content_type = request.header_value("content-type").map(str::to_string);
     Carried {
-        content_type: request.header_value("content-type").map(str::to_string),
+        content_type,
         headers: request
             .headers
-            .iter()
+            .into_iter()
             .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
-            .cloned()
             .collect(),
-        body: request.body.clone(),
+        body: request.body,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::{serve_one_at_far_end, system_clock};
     use net::fixture::pinging::answering;
     use net::http::Response;
     use net::http2::Limits;
     use xcore::clock::Stepped;
-
-    /// The operating system's Clock: a wire's and a webhook's that no test
-    /// steps, as no node's.
-    fn system() -> Arc<dyn Clock> {
-        Arc::new(xcore::SystemClock)
-    }
 
     #[test]
     fn a_carried_event_is_its_request_and_its_request_the_carried_event() {
@@ -264,7 +263,7 @@ mod tests {
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/hooks/events?code=1");
         assert_eq!(request.header_value("authorization"), Some("Bearer t0ken"));
-        let back = super::carried(&request);
+        let back = super::carried(request);
         assert_eq!(back.content_type, carried.content_type);
         assert_eq!(back.body, carried.body);
         assert!(
@@ -281,7 +280,7 @@ mod tests {
         let far_end = std::thread::spawn(move || {
             (0..2)
                 .map(|_| {
-                    crate::server::serve_one(&listener, timeout, system(), |request| {
+                    serve_one_at_far_end(&listener, timeout, |request| {
                         let kept = Response::new(202).header("Connection", "keep-alive");
                         (request.body.clone(), kept)
                     })
@@ -289,7 +288,7 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         let webhook = Webhook::new(&format!("http://{address}/hook")).expect("a URL");
-        let wire = EventWire::new(&system())
+        let wire = EventWire::new(&system_clock())
             .to(PartyId::new(1), webhook)
             .timing_out_after(Duration::from_secs(2));
         for body in [b"one", b"two"] {
@@ -307,7 +306,7 @@ mod tests {
     #[test]
     fn a_party_with_no_webhook_is_refused_for_good_and_an_unreachable_one_is_retried() {
         let webhook = Webhook::new("http://127.0.0.1:1/hook").expect("a URL");
-        let wire = EventWire::new(&system())
+        let wire = EventWire::new(&system_clock())
             .to(PartyId::new(1), webhook)
             .timing_out_after(Duration::from_secs(1));
         let refused = wire
