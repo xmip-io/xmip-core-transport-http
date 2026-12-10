@@ -16,7 +16,7 @@ use net::Endpoint;
 use net::http::Request;
 use net::http::signing::challenge;
 use transport::admit::{Admit, Answer, Opening};
-use transport::error::{Result, TransportError, protocol_error};
+use transport::error::{Result, TransportError, fitting, protocol_error};
 use transport::{Channel, Frame, Presenting, Step};
 
 /// The identity a Location presents in `Authorization`, each request signed
@@ -120,12 +120,10 @@ pub fn admitted(
             "a request signed by {scheme}, which this far end does not take"
         )));
     };
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "a conversion that does not fit says only that, which this refusal says"
-    )]
-    let length = u64::try_from(request.body.len())
-        .map_err(|_| protocol_error("a request whose body's length is past 64 bits"))?;
+    let length: u64 = fitting(
+        request.body.len(),
+        "a request whose body's length is past 64 bits",
+    )?;
     match admitting.step(&challenge(scope, request, length)?) {
         Answer::Admitted { user, .. } => Ok(user),
         Answer::Refused(why) => Err(protocol_error(why)),
