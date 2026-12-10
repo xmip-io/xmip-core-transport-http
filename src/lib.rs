@@ -22,7 +22,9 @@
 //!               the header a keyed send carries its deduplication key in
 //! inbound.rs    what a Receive Location keeps between receives: its
 //!               listener, and the connections its callers keep open,
-//!               answered request after request
+//!               answered request after request (inbound/reply.rs, the
+//!               answer one caller waits for)
+//! loopback.rs   the transport as its own far end
 //! signed.rs     a request signed by the identity a Location presents,
 //!               and a signed request admitted at a far end
 //! bearer.rs     a bearer token in `Authorization`, presented by a near
@@ -94,6 +96,8 @@ pub mod idempotency;
 #[cfg(feature = "default")]
 pub mod inbound;
 #[cfg(feature = "default")]
+mod loopback;
+#[cfg(feature = "default")]
 pub mod server;
 #[cfg(feature = "default")]
 pub mod signed;
@@ -106,13 +110,8 @@ use std::{net::TcpListener, time::Duration};
 #[cfg(feature = "default")]
 use transport::error::Result;
 #[cfg(feature = "default")]
-use transport::listening::Listening;
-#[cfg(feature = "default")]
-use transport::loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback};
-#[cfg(feature = "default")]
 use transport::{
-    ArrivalIdentity, Arrived, Configured, Directions, Form, Frame, Taken, Transport,
-    configured::Keeping,
+    Arrived, Configured, Directions, Form, Frame, Taken, Transport, configured::Keeping,
 };
 
 #[cfg(feature = "default")]
@@ -369,41 +368,10 @@ impl Configured for HttpTransport {
     }
 }
 
-#[cfg(feature = "default")]
-impl HttpTransport {
-    /// Both ends on this machine: an ephemeral local port, the loopback
-    /// timeout on the accept, the connect and the reads.
-    #[must_use]
-    pub fn loopback() -> Self {
-        Self::new("127.0.0.1:0").timing_out_after(LOOPBACK_TIMEOUT)
-    }
-}
-
-#[cfg(feature = "default")]
-impl Loopback for HttpTransport {
-    /// The peer, and the request line: what every request says of its
-    /// sender before any header does (`server::arrived`).
-    fn arrival_identity(&self) -> ArrivalIdentity {
-        server::REQUEST
-    }
-
-    /// A bound listener waiting for its one request.
-    fn far_end(&self) -> Result<Box<dyn FarEnd>> {
-        let transport = self.clone();
-        Ok(Box::new(Listening::new(
-            move |listener: &TcpListener| transport.accept_one(listener),
-            self.bind()?,
-        )))
-    }
-
-    fn send_to(&self, address: &str, payload: &[u8]) -> Result<()> {
-        Self::loopback().send(&format!("http://{address}/round-trip"), payload)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transport::loopback::{LOOPBACK_TIMEOUT, Loopback};
     use xcore::settings::Applies;
 
     #[test]
