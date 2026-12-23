@@ -77,7 +77,9 @@ impl Body for Outgoing<'_> {
     }
 
     fn write_to(&self, sink: &mut dyn Write) -> Result<()> {
-        Outgoing::write_to(self, sink).map(drop)
+        Outgoing::write_to(self, sink)?;
+        self.report(transport::outgoing::Delivery::Unconfirmed);
+        Ok(())
     }
 }
 
@@ -281,7 +283,8 @@ impl Connections {
     /// Send `request`'s head to `endpoint` as [`Connections::exchange`]
     /// sends a request, its body `body` written on as it is read, its
     /// length the request's framing — never `request.body` — and read its
-    /// answer. Each attempt writes `body` from its start.
+    /// answer. The pool makes one attempt for a POST with an idempotency
+    /// key. Only the Send Port can decide whether to repeat that delivery.
     ///
     /// # Errors
     /// As [`Connections::exchange`], and where `body` could not be read or
@@ -295,11 +298,14 @@ impl Connections {
         body: &dyn Body,
     ) -> Result<Response> {
         let key = (endpoint.secure(), endpoint.address(), offer);
-        self.pool.exchange(
-            &key,
-            || kept(endpoint, (timeout, offer), &self.clock),
-            |kept| exchange_on(kept, request, body),
-        )
+        let open = || kept(endpoint, (timeout, offer), &self.clock);
+        let send = |session: &mut Kept| exchange_on(session, request, body);
+        // Only the Send Port may retry a keyed POST after losing the reply.
+        if request.method == "POST" && request.header_value(crate::IDEMPOTENCY_KEY).is_some() {
+            self.pool.exchange_once(&key, open, send)
+        } else {
+            self.pool.exchange(&key, open, send)
+        }
     }
 
     /// How many connections these have opened: one per endpoint while the
@@ -488,6 +494,49 @@ mod tests {
             let read = stream.read(&mut [0u8; 1]);
             assert_matches!(read, Ok(0), "round {round}: still kept ({read:?})");
         }
+    }
+
+    #[test]
+    fn a_lost_reply_on_a_reused_connection_does_not_replay_a_keyed_post() {
+        let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
+        let timeout = Some(transport::loopback::LOOPBACK_TIMEOUT);
+        // Keep listening after the drop so an accidental reconnect succeeds
+        // and increments the connection count even without a third answer.
+        let listening = listener.try_clone().expect("retain listener");
+        let far = std::thread::spawn(move || {
+            let (stream, _) = socket::accept_tcp(&listener, timeout).expect("client");
+            let mut reader = BufReader::new(&stream);
+            let first = net::http::read_request(&mut reader)
+                .expect("read")
+                .expect("first");
+            assert_eq!(first.body, b"one");
+            let kept = Response::new(202).header("Connection", "keep-alive");
+            net::http::write_response(&mut &stream, &kept).expect("answer");
+            let second = net::http::read_request(&mut reader)
+                .expect("read")
+                .expect("second");
+            assert_eq!(second.body, b"two");
+            // Close after accepting the second body. No reply.
+        });
+        let endpoint = Endpoint::parse(&format!("http://{address}/orders")).expect("url");
+        let connections = Connections::new();
+        let post = |body: &[u8], key: &str| {
+            let request = Request::new("POST", "/orders")
+                .header("Host", &address)
+                .header(crate::IDEMPOTENCY_KEY, key);
+            connections.exchange_from(
+                &endpoint,
+                timeout,
+                Offer::Http11,
+                &request,
+                &Outgoing::held(body),
+            )
+        };
+        post(b"one", "first").expect("first accepted");
+        assert!(post(b"two", "second").is_err());
+        far.join().expect("supplier");
+        drop(listening);
+        assert_eq!(connections.opened(), 1);
     }
 
     #[test]

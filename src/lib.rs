@@ -299,6 +299,11 @@ impl HttpTransport {
             outgoing,
         )?;
 
+        // An explicit client refusal differs from a missing response or a
+        // gateway failure after an upstream supplier may have acted.
+        if (400..500).contains(&answer.status) && answer.status != 408 {
+            outgoing.report(transport::outgoing::Delivery::Rejected);
+        }
         status::judge(
             "the server",
             answer,
@@ -373,6 +378,31 @@ mod tests {
     use super::*;
     use transport::loopback::{LOOPBACK_TIMEOUT, Loopback};
     use xcore::settings::Applies;
+
+    #[test]
+    fn distinguish_refusal_from_uncertain_upstream_delivery() {
+        use transport::outgoing::Delivery;
+        let transport = HttpTransport::loopback();
+        for (status, expected) in [(422, Delivery::Rejected), (504, Delivery::Unconfirmed)] {
+            let (listener, address) = transport.bind().expect("bind");
+            let supplier = std::thread::spawn(move || {
+                server::serve_one_at_far_end(&listener, Some(LOOPBACK_TIMEOUT), |_| {
+                    ((), net::http::Response::new(status))
+                })
+                .expect("answer");
+            });
+            let evidence = std::cell::Cell::new(Delivery::NotSent);
+            let order = transport::Outgoing::held(b"order")
+                .keyed("one")
+                .reporting(&evidence);
+            let error = transport
+                .send_from(&format!("http://{address}/orders"), order)
+                .expect_err("no success");
+            supplier.join().expect("supplier");
+            assert_eq!(evidence.get(), expected);
+            assert_eq!(error.retryable, status == 504);
+        }
+    }
 
     #[test]
     fn http_declares_its_settings_and_reads_through_them() {
