@@ -137,6 +137,20 @@ impl Sender {
             query,
             headers,
         )
+        .payload("application/octet-stream")
+    }
+
+    /// Declare the extracted payload's type independently of the HTTP
+    /// envelope. Direct HTTP uses the original Content-Type instead.
+    #[must_use]
+    pub fn payload(mut self, media: impl Into<String>) -> Self {
+        let key = transport::headers::PAYLOAD_TYPE;
+        if let Some((_, value)) = self.observed.iter_mut().find(|(name, _)| name == key) {
+            *value = media.into();
+        } else {
+            self.observed.push((key.to_owned(), media.into()));
+        }
+        self
     }
 
     /// What `request`, from `peer`, says of who sent it, taken with it:
