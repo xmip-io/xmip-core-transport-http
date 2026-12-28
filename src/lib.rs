@@ -91,6 +91,8 @@ pub mod endpoint;
 pub mod event_wire;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture;
+#[cfg(feature = "grant")]
+pub mod grant;
 #[cfg(feature = "default")]
 pub mod idempotency;
 #[cfg(feature = "default")]
@@ -241,6 +243,10 @@ impl Transport for HttpTransport {
         )
     }
 
+    fn taking(&self) -> transport::Taking {
+        transport::Taking::Whole("a request's body is read whole before it is handed over")
+    }
+
     /// The key goes in the `Idempotency-Key` header
     /// (draft-ietf-httpapi-idempotency-key-header), as its Structured
     /// Field string: a server that honors the header answers a repeated
@@ -260,8 +266,8 @@ impl Transport for HttpTransport {
 impl HttpTransport {
     /// The `Authorization` a send to `target` carries, its secret read now:
     /// what the identity it is handed says, for the user the address names,
-    /// `https://orders@host/in`, on the channel `https://` protects; none
-    /// where it is handed none (ADR-0019 clause 3, amendment 2026-12-04).
+    /// `https://orders@host/in`, on the channel [`endpoint::channel`] says
+    /// it is; none where it is handed none (ADR-0019 clause 3, amendment 2026-12-04).
     ///
     /// # Errors
     /// The secret is not set, cannot be read or is no password, or its
@@ -269,7 +275,7 @@ impl HttpTransport {
     fn authorization(&self, endpoint: &Endpoint, target: &str) -> Result<Option<String>> {
         let named = net::Target::under(declaration::SCHEMES, target);
         let user = named.and_then(|named| named.user()).unwrap_or_default();
-        let channel = transport::Channel::protected_if(endpoint.secure());
+        let channel = endpoint::channel(endpoint);
         let (presenting, framed) = (self.presenting.as_ref(), Frame::Authorization);
         transport::presenting::said_in(presenting, framed, &user, &channel, "http")
     }

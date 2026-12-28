@@ -6,10 +6,13 @@
 
 use net::http::Request;
 
+/// The scheme a bearer token is presented under.
+pub const SCHEME: &str = "Bearer";
+
 /// The `Authorization` that presents `token`: `Bearer <token>`.
 #[must_use]
 pub fn authorization(token: &str) -> String {
-    format!("Bearer {token}")
+    format!("{SCHEME} {token}")
 }
 
 /// Whether `request` presents `token` in its `Authorization`, compared in

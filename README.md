@@ -37,6 +37,11 @@ every technology riding on HTTP reaches them, once:
   `authenticate::admit::Admit` it is handed, by the mechanism its
   `Authorization` scheme names (`signed::admitted`), and serves only what is
   admitted.
+- **A bearer token that ends** is `grant::Grants`' to renew (feature
+  `grant`): a service account's key is exchanged for a token (RFC 7523),
+  which is kept for every request and renewed on use, as one finds it near
+  its end or is answered `401`, never by a timer. A token presented as it
+  is stays as it is.
 - **The tests** of a technology riding on HTTP sign by the transport
   capability's stand-in presenter and admit by `fixture::admitting`, its far
   end; the signatures are tested in their modules.

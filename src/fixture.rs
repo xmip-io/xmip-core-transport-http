@@ -243,3 +243,89 @@ impl Admitting for StandInGate {
         }
     }
 }
+
+/// A service account's key file, its key drawn for the test, whose
+/// authorization server is at `token_uri`.
+///
+/// # Panics
+///
+/// Where no key could be made.
+#[cfg(feature = "grant")]
+#[must_use]
+pub fn service_account(token_uri: &str) -> String {
+    let (_, pem) = jose::signing::RsaKey::drawn().expect("a key");
+    serde_json::json!({
+        "type": "service_account",
+        "client_email": "xmip@party-x.example",
+        "private_key_id": "k1",
+        "private_key": pem,
+        "token_uri": token_uri,
+    })
+    .to_string()
+}
+
+/// An authorization server on loopback that answers each request with the
+/// next of the tokens it issues.
+#[cfg(feature = "grant")]
+#[derive(Debug)]
+pub struct TokenServer {
+    uri: String,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[cfg(feature = "grant")]
+impl TokenServer {
+    /// One issuing `tokens`, each living `life` seconds, one after another.
+    ///
+    /// # Panics
+    ///
+    /// Where no port could be bound, or a request cannot be read or
+    /// answered: a test's far end, failing it.
+    #[must_use]
+    pub fn issuing(tokens: &[&str], life: u64) -> Self {
+        let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let answers: Vec<String> = tokens
+            .iter()
+            .map(|token| {
+                serde_json::json!({
+                    "access_token": token,
+                    "expires_in": life,
+                    "token_type": "Bearer",
+                })
+                .to_string()
+            })
+            .collect();
+        let taken = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (stream, _) = socket::accept_tcp(&listener, None).expect("accept");
+                let mut reader = BufReader::new(&stream);
+                let request = net::http::read_request(&mut reader).expect("read");
+                let body = request.expect("a request").body;
+                let body = String::from_utf8(body).expect("a form");
+                xcore::lock::Locked::locked(&*taken).push(body);
+                let answer = Response::new(200)
+                    .header("Connection", "close")
+                    .body(answer.as_bytes());
+                net::http::write_response(&mut &stream, &answer).expect("answered");
+            }
+        });
+        Self {
+            uri: format!("http://{address}/token"),
+            asked,
+        }
+    }
+
+    /// Where it is, as a key file names it.
+    #[must_use]
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// The body of each request it answered.
+    #[must_use]
+    pub fn asked(&self) -> Vec<String> {
+        xcore::lock::Locked::locked(&*self.asked).clone()
+    }
+}

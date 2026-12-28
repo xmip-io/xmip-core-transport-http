@@ -31,6 +31,8 @@
 //! a request holds go the same way (open problem 38, 2026-12-02). Until
 //! then every technology riding on HTTP gathered its Message to send it.
 
+mod body;
+
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -38,13 +40,14 @@ use std::time::Duration;
 
 use xcore::Clock;
 
+pub use self::body::Body;
 use net::Endpoint;
 use net::http::{Request, Response, Streamed, Version};
 use net::http2::Client;
-use transport::error::Result;
+use transport::error::{Result, TransportError};
 use transport::pool::{alive, quiet};
 use transport::socket;
-use transport::{Outgoing, Pool, Pooled};
+use transport::{Channel, Outgoing, Pool, Pooled};
 
 /// Anything a request can travel over: a plain socket, or one wrapped in
 /// TLS. Sendable, so a connection kept open between requests can be held
@@ -52,36 +55,6 @@ use transport::{Outgoing, Pool, Pooled};
 pub trait Connection: Read + Write + Send {}
 
 impl<S: Read + Write + Send> Connection for S {}
-
-/// A request's body as a connection writes it: its length, known before
-/// its first byte and written as the request's framing, and its bytes from
-/// their start, written on as often as an attempt asks — on a kept
-/// connection, and again on a new one where that one failed.
-pub trait Body {
-    /// Its length in bytes.
-    fn length(&self) -> u64;
-
-    /// Its bytes from their start, written on `sink` as they are read.
-    ///
-    /// # Errors
-    /// Where they could not be read, were not of their length, or `sink`
-    /// refused them, judged where it was met.
-    fn write_to(&self, sink: &mut dyn Write) -> Result<()>;
-}
-
-/// A Message as the runtime hands a send, or bytes held: read a piece at a
-/// time ([`Outgoing::write_to`]), never whole.
-impl Body for Outgoing<'_> {
-    fn length(&self) -> u64 {
-        Outgoing::length(self)
-    }
-
-    fn write_to(&self, sink: &mut dyn Write) -> Result<()> {
-        Outgoing::write_to(self, sink)?;
-        self.report(transport::outgoing::Delivery::Unconfirmed);
-        Ok(())
-    }
-}
 
 /// Which versions of HTTP a connection is opened to speak.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,6 +81,30 @@ impl Offer {
             Self::Agreed
         }
     }
+}
+
+/// The channel a request to `endpoint` goes out on, as an identity presented
+/// on it is told: protected where the endpoint is `https://`, clear otherwise, and to this
+/// machine where it names it — a stand-in, a gateway beside the node.
+#[must_use]
+pub fn channel(endpoint: &Endpoint) -> Channel {
+    Channel::protected_if(endpoint.secure()).to_this_machine_if(endpoint.names_loopback())
+}
+
+/// Hold `secret`, what a request carries as it is held — *a token*, *a topic
+/// key* — to the [`channel`] it goes to `endpoint` on: for a client handed it
+/// already said, with no presenter left to refuse it.
+///
+/// # Errors
+/// Permanent, where the channel is clear.
+pub fn guarded(endpoint: &Endpoint, secret: &str) -> Result<()> {
+    if channel(endpoint).keeps_a_secret() {
+        return Ok(());
+    }
+    Err(TransportError::permanent(format!(
+        "{secret} goes on a channel TLS protects alone, and the one to http://{} is clear",
+        endpoint.authority()
+    )))
 }
 
 /// Open a connection to `endpoint` within `timeout`, with `timeout` on its

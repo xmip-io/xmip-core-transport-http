@@ -31,8 +31,8 @@ pub struct Signer {
 
 impl Signer {
     /// The identity `presenting` holds, where the Location is handed one,
-    /// going out from `technology` to `endpoint`, its channel protected
-    /// where the endpoint is `https://`; `own` is what the Location's
+    /// going out from `technology` to `endpoint` on the channel
+    /// [`crate::endpoint::channel`] says it is; `own` is what the Location's
     /// settings name beside its own secret — an access key ID, an account,
     /// a shared access policy. A Location handed nothing sends its requests
     /// unsigned, as an anonymous client does.
@@ -43,7 +43,7 @@ impl Signer {
         endpoint: &Endpoint,
         technology: &'static str,
     ) -> Self {
-        let channel = Channel::protected_if(endpoint.secure());
+        let channel = crate::endpoint::channel(endpoint);
         Self {
             presenting,
             own: own.to_string(),
