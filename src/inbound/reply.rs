@@ -10,7 +10,7 @@ use transport::answer::Answer;
 use transport::error::Result;
 use transport::{Acknowledgement, Verdict};
 
-use super::{Line, Speaking, closes};
+use super::{Line, Speaking};
 
 /// The answer one caller waits for: given once, after the receive cycle.
 /// Dropped unanswered, it lets the caller go — the connection is shut
@@ -65,7 +65,7 @@ fn written(
                 response = response.header("Connection", "keep-alive");
             }
             write_response(reader.get_mut(), &response)?;
-            if last || closes(response.header_value("connection")) {
+            if last || response.says("close") {
                 line.speaking = Speaking::Spent;
                 drop(line);
                 drop(probe.shutdown(Shutdown::Both));

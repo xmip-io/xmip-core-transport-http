@@ -287,7 +287,7 @@ impl Caller {
             }
             Speaking::Unheard(_) | Speaking::Spent => return Ok(Turn::Closed),
         };
-        let last = stream.is_none() && closes(request.header_value("connection"));
+        let last = stream.is_none() && request.says("close");
         let taken = match hear(request, self.peer) {
             Heard::Answered(taken, response) => {
                 let reply = self.reply(stream, last)?;
@@ -321,11 +321,6 @@ impl Caller {
             last,
         })
     }
-}
-
-/// Whether a `Connection` header says the connection ends.
-fn closes(said: Option<&str>) -> bool {
-    said.is_some_and(|said| said.eq_ignore_ascii_case("close"))
 }
 
 /// The version a connection speaks, told from its first octets, which are
@@ -658,7 +653,7 @@ mod tests {
         let at = Endpoint::parse(&format!("http://{address}/once")).expect("parsed");
         // Connected before the receive: queued, not refused.
         let stream = endpoint::connect(&at, WAIT).expect("connect");
-        let request = post(&at, b"once");
+        let request = post(&at, b"once").header("Connection", "TE, Close");
         let caller =
             std::thread::spawn(move || net::http::exchange(stream, &request).expect("answered"));
         let (body, _) = accepted(&inbound).expect("arrived");
