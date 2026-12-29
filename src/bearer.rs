@@ -20,7 +20,9 @@ pub fn authorization(token: &str) -> String {
 /// of a guess was right.
 #[must_use]
 pub fn presented(request: &Request, token: &str) -> bool {
-    let presented = request.header_value("authorization").unwrap_or_default();
+    let presented = request
+        .header_value(codec::header::AUTHORIZATION)
+        .unwrap_or_default();
     codec::constant_time::equal(presented.as_bytes(), authorization(token).as_bytes())
 }
 
@@ -31,11 +33,13 @@ mod tests {
     #[test]
     fn a_token_is_presented_as_a_bearer_and_only_that_token_is_taken() {
         assert_eq!(authorization("ya29.token"), "Bearer ya29.token");
-        let request = Request::new("GET", "/").header("Authorization", "Bearer ya29.token");
+        let request =
+            Request::new("GET", "/").header(codec::header::AUTHORIZATION, "Bearer ya29.token");
         assert!(presented(&request, "ya29.token"));
         assert!(!presented(&request, "ya29.other"));
         assert!(!presented(&Request::new("GET", "/"), "ya29.token"));
-        let basic = Request::new("GET", "/").header("Authorization", "Basic ya29.token");
+        let basic =
+            Request::new("GET", "/").header(codec::header::AUTHORIZATION, "Basic ya29.token");
         assert!(!presented(&basic, "ya29.token"));
     }
 }

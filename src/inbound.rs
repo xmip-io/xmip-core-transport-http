@@ -330,7 +330,7 @@ impl Caller {
             }
             Speaking::Unheard(_) | Speaking::Spent => return Ok(Turn::Closed),
         };
-        let last = stream.is_none() && closes(request.header_value("connection"));
+        let last = stream.is_none() && closes(request.header_value(codec::header::CONNECTION));
         let taken = match hear(request, &self.peer) {
             Heard::Answered(taken, response) => {
                 let reply = self.reply(stream, last)?;
@@ -416,7 +416,7 @@ mod tests {
 
     fn post(at: &Endpoint, body: &[u8]) -> Request {
         Request::new("POST", at.path())
-            .header("Host", &at.authority())
+            .header(codec::header::HOST, &at.authority())
             .body(body)
     }
 
@@ -719,7 +719,9 @@ mod tests {
             let next = Connections::new()
                 .exchange(&at, WAIT, Offer::Http11, &post(&at, b"after"))
                 .expect("answered");
-            let closes = refused.header_value("connection").map(str::to_string);
+            let closes = refused
+                .header_value(codec::header::CONNECTION)
+                .map(str::to_string);
             (refused.status, closes, next.status)
         });
         assert_eq!(accepted(&inbound).expect("the next caller").0, b"after");
@@ -789,7 +791,10 @@ mod tests {
         let (body, _) = accepted(&inbound).expect("arrived");
         let answer = caller.join().expect("caller");
         assert_eq!((answer.status, body.as_slice()), (202, &b"once"[..]));
-        assert_eq!(answer.header_value("connection"), Some("close"));
+        assert_eq!(
+            answer.header_value(codec::header::CONNECTION),
+            Some("close")
+        );
         assert_eq!(inbound.open(), 0, "the caller said close");
         drop(endpoint::connect(&at, WAIT).expect("a poke"));
         let error = inbound

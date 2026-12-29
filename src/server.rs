@@ -135,7 +135,7 @@ impl Sender {
             query,
             headers,
         )
-        .payload("application/octet-stream")
+        .payload(codec::mime::OCTET_STREAM)
     }
 
     /// Declare the extracted payload's type independently of the HTTP
@@ -496,12 +496,17 @@ mod tests {
                 let answer = Response::new(200)
                     .body(&request.body)
                     .trailer("grpc-status", "0");
-                (request.header_value("host").map(str::to_string), answer)
+                (
+                    request
+                        .header_value(codec::header::HOST)
+                        .map(str::to_string),
+                    answer,
+                )
             })
         });
         let at = Endpoint::parse(&format!("http://{address}/orders")).expect("parsed");
         let request = Request::new("POST", at.path())
-            .header("Host", &at.authority())
+            .header(codec::header::HOST, &at.authority())
             .body(b"UNB");
         let answer = endpoint::Connections::new()
             .exchange(&at, timeout, endpoint::Offer::PriorKnowledge, &request)

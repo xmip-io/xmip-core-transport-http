@@ -287,13 +287,13 @@ impl HttpTransport {
     fn post(&self, target: &str, outgoing: &transport::Outgoing<'_>) -> Result<()> {
         let endpoint = Endpoint::parse(target)?;
         let mut request = Request::new("POST", endpoint.path())
-            .header("Host", &endpoint.authority())
-            .header("Content-Type", "application/octet-stream");
+            .header(codec::header::HOST, &endpoint.authority())
+            .header(codec::header::CONTENT_TYPE, codec::mime::OCTET_STREAM);
         if let Some(key) = outgoing.key() {
             request = request.header(IDEMPOTENCY_KEY, &idempotency_key(key));
         }
         if let Some(authorization) = self.authorization(&endpoint, target)? {
-            request = request.header("Authorization", &authorization);
+            request = request.header(codec::header::AUTHORIZATION, &authorization);
         }
 
         // The connect is bounded as well as the reads. This was a bare
@@ -540,8 +540,8 @@ mod tests {
         let caller = std::thread::spawn(move || {
             let request = Request::new("POST", at.path())
                 .query("tenant", "c1")
-                .header("Host", &at.authority())
-                .header("Authorization", "Bearer t-1")
+                .header(codec::header::HOST, &at.authority())
+                .header(codec::header::AUTHORIZATION, "Bearer t-1")
                 .body(b"order");
             Connections::new()
                 .exchange(&at, Some(LOOPBACK_TIMEOUT), Offer::Http11, &request)
@@ -569,11 +569,9 @@ mod tests {
         let headers = arrived.take_headers();
         assert_eq!(headers.protocol(), "http");
         assert!(
-            headers
-                .fields()
-                .iter()
-                .any(|(name, value)| name.eq_ignore_ascii_case("authorization")
-                    && *value == xcore::ScalarValue::Text("Bearer t-1".into())),
+            headers.fields().iter().any(|(name, value)| name
+                .eq_ignore_ascii_case(codec::header::AUTHORIZATION)
+                && *value == xcore::ScalarValue::Text("Bearer t-1".into())),
             "{headers:?}"
         );
         arrived.taken().expect("accepted");
@@ -589,7 +587,7 @@ mod tests {
         let caller = std::thread::spawn(move || {
             let connections = Connections::new();
             let request = Request::new("POST", at.path())
-                .header("Host", &at.authority())
+                .header(codec::header::HOST, &at.authority())
                 .body(b"order");
             [0; 5].map(|_| {
                 connections
@@ -685,7 +683,9 @@ mod tests {
             .fields()
             .iter()
             .find_map(|(name, value)| match value {
-                xcore::ScalarValue::Text(text) if name.eq_ignore_ascii_case("authorization") => {
+                xcore::ScalarValue::Text(text)
+                    if name.eq_ignore_ascii_case(codec::header::AUTHORIZATION) =>
+                {
                     Some(text.to_string())
                 }
                 _ => None,

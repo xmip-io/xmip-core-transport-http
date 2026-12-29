@@ -43,7 +43,7 @@ fn the_http_binary_example_reads_with_headers_in_any_case() {
             ("CE-Time", "2018-04-05T03:56:24Z"),
             ("ce-id", "1234-1234-1234"),
             ("ce-source", "/mycontext/subcontext"),
-            ("Host", "webhook.example.com"),
+            (codec::header::HOST, "webhook.example.com"),
         ]
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .to_vec(),

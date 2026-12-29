@@ -61,8 +61,8 @@ fn written(
     let mut line = line.locked();
     match (&mut line.speaking, stream) {
         (Speaking::One(reader), None) => {
-            if !last && response.header_value("connection").is_none() {
-                response = response.header("Connection", "keep-alive");
+            if !last && response.header_value(codec::header::CONNECTION).is_none() {
+                response = response.header(codec::header::CONNECTION, "keep-alive");
             }
             write_response(reader.get_mut(), &response)?;
             if last || response.says("close") {

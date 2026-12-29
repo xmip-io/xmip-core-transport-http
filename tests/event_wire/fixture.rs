@@ -94,14 +94,16 @@ pub(crate) fn far_end(refusing: u32) -> (String, Receiver<Taken>) {
         while let Ok((mut stream, _)) = transport::socket::accept_tcp(&listener, within) {
             loop {
                 let served = server::answer_on(&mut stream, Arc::new(SystemClock), |request| {
-                    let kept = Response::new(503).header("Connection", "keep-alive");
+                    let kept = Response::new(503).header(codec::header::CONNECTION, "keep-alive");
                     if refusing > 0 {
                         refusing -= 1;
                         return (None, kept);
                     }
-                    let bearer = request.header_value("authorization").map(str::to_string);
+                    let bearer = request
+                        .header_value(codec::header::AUTHORIZATION)
+                        .map(str::to_string);
                     let taken = (Instant::now(), bearer, carried(request.clone()));
-                    let kept = Response::new(202).header("Connection", "keep-alive");
+                    let kept = Response::new(202).header(codec::header::CONNECTION, "keep-alive");
                     (Some(taken), kept)
                 });
                 match served {

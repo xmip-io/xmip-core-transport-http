@@ -52,7 +52,7 @@ impl Near {
         self.authorization()
             .exchange(Request::new("GET", "/"), |request| {
                 assert_eq!(request.headers.len(), 1, "one Authorization");
-                let said = request.header_value("authorization");
+                let said = request.header_value(codec::header::AUTHORIZATION);
                 presented.push(said.unwrap_or_default().to_string());
                 Ok(Response::new(status))
             })

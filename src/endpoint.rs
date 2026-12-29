@@ -434,7 +434,7 @@ mod tests {
             let shared = connections.clone();
             for n in 0..REQUESTS {
                 let request = Request::new("POST", "/orders")
-                    .header("Host", &address)
+                    .header(codec::header::HOST, &address)
                     .body(n.to_string().as_bytes());
                 let by = if n % 2 == 0 { &connections } else { &shared };
                 let timeout = Some(Duration::from_secs(5));
@@ -467,14 +467,14 @@ mod tests {
                 net::http::read_request(&mut reader)
                     .expect("read")
                     .expect("one");
-                let kept = Response::new(201).header("Connection", "keep-alive");
+                let kept = Response::new(201).header(codec::header::CONNECTION, "keep-alive");
                 net::http::write_response(&mut &stream, &kept).expect("answered");
                 stream.shutdown(std::net::Shutdown::Write).expect("hung up");
                 stream
             });
             let endpoint = Endpoint::parse(&format!("http://{address}/dav")).expect("url");
             let request = Request::new("PUT", "/dav")
-                .header("Host", &address)
+                .header(codec::header::HOST, &address)
                 .body(b"x");
             let timeout = Some(Duration::from_secs(5));
             let answer = connections
@@ -507,7 +507,7 @@ mod tests {
                 .expect("read")
                 .expect("first");
             assert_eq!(first.body, b"one");
-            let kept = Response::new(202).header("Connection", "keep-alive");
+            let kept = Response::new(202).header(codec::header::CONNECTION, "keep-alive");
             net::http::write_response(&mut &stream, &kept).expect("answer");
             let second = net::http::read_request(&mut reader)
                 .expect("read")
@@ -519,7 +519,7 @@ mod tests {
         let connections = Connections::new();
         let post = |body: &[u8], key: &str| {
             let request = Request::new("POST", "/orders")
-                .header("Host", &address)
+                .header(codec::header::HOST, &address)
                 .header(crate::IDEMPOTENCY_KEY, key);
             connections.exchange_from(
                 &endpoint,
@@ -547,7 +547,7 @@ mod tests {
                 let request = net::http::read_request(&mut reader)
                     .expect("read")
                     .expect("one");
-                let kept = Response::new(202).header("Connection", "keep-alive");
+                let kept = Response::new(202).header(codec::header::CONNECTION, "keep-alive");
                 net::http::write_response(&mut &stream, &kept.body(&request.body)).expect("w");
             }
         });
@@ -555,7 +555,7 @@ mod tests {
         let connections = Connections::new();
         for body in [&b"one"[..], b"two"] {
             let request = Request::new("POST", "/hook")
-                .header("Host", &address)
+                .header(codec::header::HOST, &address)
                 .body(body);
             let timeout = Some(Duration::from_secs(5));
             let answer = connections
@@ -580,7 +580,7 @@ mod tests {
                     .expect("read")
                     .expect("one");
                 let mut both = b"HTTP/1.1 100 Continue\r\n\r\n".to_vec();
-                let kept = Response::new(200).header("Connection", "keep-alive");
+                let kept = Response::new(200).header(codec::header::CONNECTION, "keep-alive");
                 net::http::write_response(&mut both, &kept.body(&request.body)).expect("w");
                 (&stream).write_all(&both).expect("both at once");
             }
@@ -589,7 +589,7 @@ mod tests {
         let connections = Connections::new();
         for body in [&b"one"[..], b"two"] {
             let request = Request::new("POST", "/hook")
-                .header("Host", &address)
+                .header(codec::header::HOST, &address)
                 .body(body);
             let timeout = Some(Duration::from_secs(5));
             let answer = connections

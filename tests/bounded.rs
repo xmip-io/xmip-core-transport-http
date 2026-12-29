@@ -39,7 +39,7 @@ fn a_message_far_larger_than_a_chunk_is_posted_as_it_is_read_in_bounded_memory()
         "whole and in order"
     );
     assert_eq!(
-        drained.request.header_value("content-length"),
+        drained.request.header_value(codec::header::CONTENT_LENGTH),
         Some(LENGTH.to_string().as_str()),
         "framed by its length before its first byte"
     );

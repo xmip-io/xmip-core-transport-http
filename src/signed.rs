@@ -89,7 +89,7 @@ impl Signer {
                 held.secured().name()
             )));
         };
-        Ok(request.header("Authorization", said.text()?))
+        Ok(request.header(codec::header::AUTHORIZATION, said.text()?))
     }
 }
 
@@ -110,7 +110,7 @@ pub fn admitted(
     channel: Channel,
 ) -> Result<String> {
     let authorization = request
-        .header_value("authorization")
+        .header_value(codec::header::AUTHORIZATION)
         .ok_or_else(|| protocol_error("a request with no Authorization"))?;
     let scheme = authorization
         .split_once(' ')
@@ -152,7 +152,7 @@ mod tests {
 
     fn request() -> Request {
         Request::new("PUT", "/probe/in.edi")
-            .header("Host", "blob.local")
+            .header(codec::header::HOST, "blob.local")
             .body(b"UNA")
     }
 
@@ -172,7 +172,7 @@ mod tests {
         let kept = kept("drawn-key");
         let signed = signer(&kept).sign("", request(), 3).expect("signed");
         assert_eq!(
-            signed.header_value("authorization"),
+            signed.header_value(codec::header::AUTHORIZATION),
             Some("StandIn drawn-key")
         );
         let gate = admitting(FORM, "acct", "drawn-key");
@@ -191,11 +191,11 @@ mod tests {
         let unsigned = Signer::new(None, "", &endpoint(), "http");
         assert!(!unsigned.signs());
         let request = unsigned.sign("", request(), 3).expect("as it is");
-        assert_eq!(request.header_value("authorization"), None);
+        assert_eq!(request.header_value(codec::header::AUTHORIZATION), None);
         let gate = admitting(FORM, "acct", "drawn-key");
         let refused = admitted(gate.as_ref(), "", &request, Channel::clear()).expect_err("none");
         assert!(refused.message.contains("no Authorization"), "{refused}");
-        let other = request.header("Authorization", "Bearer token");
+        let other = request.header(codec::header::AUTHORIZATION, "Bearer token");
         let refused = admitted(gate.as_ref(), "", &other, Channel::clear()).expect_err("other");
         assert!(refused.message.contains("Bearer"), "{refused}");
         assert!(!refused.message.contains("token"), "{refused}");
@@ -211,7 +211,10 @@ mod tests {
             "http",
         );
         let refused = read_as_held.sign("", request(), 3).expect_err("no form");
-        assert!(refused.message.contains("Authorization"), "{refused}");
+        assert!(
+            refused.message.contains(codec::header::AUTHORIZATION),
+            "{refused}"
+        );
         let refused = signer(&kept)
             .sign("eu-north-1\r\ns3", request(), 3)
             .expect_err("two lines");

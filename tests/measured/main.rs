@@ -54,7 +54,7 @@ fn a_hundred_requests_on_one_connection_take_five_milliseconds_each_at_most() {
         let mut took = Vec::with_capacity(REQUESTS);
         for n in 0..REQUESTS {
             let request = Request::new("POST", "/orders")
-                .header("Host", &address)
+                .header(codec::header::HOST, &address)
                 .body(n.to_string().as_bytes());
             let by = if n % 2 == 0 { &connections } else { &shared };
             let timeout = Some(Duration::from_secs(5));

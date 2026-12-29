@@ -206,7 +206,7 @@ impl Authorization {
         let others = request.headers.len();
         let mut presenting = |said: &str| {
             request.headers.truncate(others);
-            let header = ("Authorization".to_string(), said.to_string());
+            let header = (codec::header::AUTHORIZATION.to_string(), said.to_string());
             request.headers.push(header);
             attempt(&request)
         };
@@ -265,9 +265,9 @@ impl Granted {
         let request = Request {
             body: body.into_bytes(),
             ..Request::new("POST", server.path())
-                .header("Host", &server.authority())
-                .header("Accept", "application/json")
-                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header(codec::header::HOST, &server.authority())
+                .header(codec::header::ACCEPT, codec::mime::JSON)
+                .header(codec::header::CONTENT_TYPE, codec::mime::FORM)
         };
         let Reach {
             connections,

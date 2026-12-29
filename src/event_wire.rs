@@ -145,16 +145,16 @@ impl Webhook {
 
     /// The request that carries `carried` here.
     fn request(&self, carried: &Carried) -> Request {
-        let mut request =
-            Request::new("POST", self.endpoint.path()).header("Host", &self.endpoint.authority());
+        let mut request = Request::new("POST", self.endpoint.path())
+            .header(codec::header::HOST, &self.endpoint.authority());
         if let Some(media) = &carried.content_type {
-            request = request.header("Content-Type", media);
+            request = request.header(codec::header::CONTENT_TYPE, media);
         }
         for (name, value) in &carried.headers {
             request = request.header(name, value);
         }
         if let Some(authorization) = &self.authorization {
-            request = request.header("Authorization", authorization);
+            request = request.header(codec::header::AUTHORIZATION, authorization);
         }
         request.body(&carried.body)
     }
@@ -228,13 +228,15 @@ impl Wire for EventWire {
 /// header as it came, its body.
 #[must_use]
 pub fn carried(request: Request) -> Carried {
-    let content_type = request.header_value("content-type").map(str::to_string);
+    let content_type = request
+        .header_value(codec::header::CONTENT_TYPE)
+        .map(str::to_string);
     Carried {
         content_type,
         headers: request
             .headers
             .into_iter()
-            .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
+            .filter(|(name, _)| !name.eq_ignore_ascii_case(codec::header::CONTENT_TYPE))
             .collect(),
         body: request.body,
     }
@@ -252,7 +254,7 @@ mod tests {
     #[test]
     fn a_carried_event_is_its_request_and_its_request_the_carried_event() {
         let carried = Carried {
-            content_type: Some("application/json".to_string()),
+            content_type: Some(codec::mime::JSON.to_string()),
             headers: vec![("ce-id".to_string(), "a%20b".to_string())],
             body: b"{}".to_vec(),
         };
@@ -262,7 +264,10 @@ mod tests {
         let request = webhook.request(&carried);
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/hooks/events?code=1");
-        assert_eq!(request.header_value("authorization"), Some("Bearer t0ken"));
+        assert_eq!(
+            request.header_value(codec::header::AUTHORIZATION),
+            Some("Bearer t0ken")
+        );
         let back = super::carried(request);
         assert_eq!(back.content_type, carried.content_type);
         assert_eq!(back.body, carried.body);
@@ -281,7 +286,8 @@ mod tests {
             (0..2)
                 .map(|_| {
                     serve_one_at_far_end(&listener, timeout, |request| {
-                        let kept = Response::new(202).header("Connection", "keep-alive");
+                        let kept =
+                            Response::new(202).header(codec::header::CONNECTION, "keep-alive");
                         (request.body.clone(), kept)
                     })
                 })

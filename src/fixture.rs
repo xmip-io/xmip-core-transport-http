@@ -54,7 +54,7 @@ pub fn keeping(listener: &TcpListener, connections: usize) -> (usize, usize) {
         }
         let mut reader = BufReader::new(replayed);
         while let Ok(Some(_)) = net::http::read_request(&mut reader) {
-            let kept = Response::new(200).header("Connection", "keep-alive");
+            let kept = Response::new(200).header(codec::header::CONNECTION, "keep-alive");
             net::http::write_response(reader.get_mut(), &kept).expect("answered");
             answered += 1;
         }
@@ -105,15 +105,15 @@ pub fn drained(listener: &TcpListener, requests: usize) -> Vec<Drained> {
                 body: Vec::new(),
             };
             let length = request
-                .header_value("content-length")
+                .header_value(codec::header::CONTENT_LENGTH)
                 .and_then(|length| length.parse().ok())
                 .unwrap_or(0);
             let mut digested = Digested::default();
             std::io::copy(&mut (&mut reader).take(length), &mut digested).expect("its body");
             let (length, digest) = digested.finish();
             let answer = Response::new(201)
-                .header("ETag", "\"drained\"")
-                .header("Connection", "keep-alive");
+                .header(codec::header::ETAG, "\"drained\"")
+                .header(codec::header::CONNECTION, "keep-alive");
             net::http::write_response(&mut &stream, &answer).expect("answered");
             taken.push(Drained {
                 request,
@@ -229,7 +229,7 @@ impl Admitting for StandInGate {
         let signing = net::http::signing::read(response).ok();
         let said = signing
             .as_ref()
-            .and_then(|signing| signing.request.header_value("authorization"));
+            .and_then(|signing| signing.request.header_value(codec::header::AUTHORIZATION));
         if said == Some(self.said.as_str()) {
             Answer::Admitted {
                 user: self.user.clone(),
@@ -306,7 +306,7 @@ impl TokenServer {
                 let body = String::from_utf8(body).expect("a form");
                 xcore::lock::Locked::locked(&*taken).push(body);
                 let answer = Response::new(200)
-                    .header("Connection", "close")
+                    .header(codec::header::CONNECTION, "close")
                     .body(answer.as_bytes());
                 net::http::write_response(&mut &stream, &answer).expect("answered");
             }
