@@ -35,8 +35,13 @@ use std::time::Duration;
 use xcore::Clock;
 use xcore::lock::Locked;
 
+use net::Schemes;
+#[cfg(feature = "tls")]
+use net::http::Version;
 use net::http::{Request, Response, read_request_or_refuse};
 use net::http2::{Replayed, Server, sniff};
+#[cfg(feature = "tls")]
+use transport::Guard;
 use transport::Turned;
 use transport::answer::{Answer, Busy};
 use transport::configured::KeptEnd;
@@ -45,6 +50,8 @@ use transport::error::{Result, TransportError, classify};
 use transport::serving::{Open, Serving, Turn};
 
 pub use reply::Reply;
+
+use crate::server::{self, Peer};
 
 /// A Receive Location's listener and the connections kept open on it.
 #[derive(Clone, Debug, Default)]
@@ -125,6 +132,43 @@ impl Inbound {
         }
     }
 
+    /// Its callers answered in TLS by `guard`, the node's, where the Receive
+    /// Location `entered` so under `schemes` asks for TLS: what every
+    /// technology receiving through this calls in its
+    /// `Configured::guarded_by`. HTTP/2 or HTTP/1.1 is agreed, as the caller
+    /// offers. One in the clear, or a node with no guard, keeps nothing, and
+    /// [`Inbound::listen`] refuses what asked for TLS without it.
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn guarded_by(mut self, entered: &str, schemes: &Schemes, guard: Option<&Guard>) -> Self {
+        if let Some(guard) = guard.filter(|_| server::secure(entered, schemes)) {
+            let versions = [Version::Http2.alpn(), Version::Http11.alpn()];
+            self.serving.guard_by(guard.agreeing(&versions));
+        }
+        self
+    }
+
+    /// Bind the Receive Location's listener at the address it was `entered`
+    /// with ([`server::listen`]), its callers answered in TLS where
+    /// [`Inbound::guarded_by`] kept a guard.
+    ///
+    /// # Errors
+    /// As [`server::listen`].
+    #[cfg_attr(
+        not(feature = "tls"),
+        expect(
+            clippy::unused_self,
+            reason = "a build without TLS has no guard to ask for"
+        )
+    )]
+    pub fn listen(&self, entered: &str, schemes: &Schemes) -> Result<(TcpListener, String)> {
+        #[cfg(feature = "tls")]
+        let guarded = self.serving.guarded();
+        #[cfg(not(feature = "tls"))]
+        let guarded = false;
+        server::listen(entered, schemes, guarded)
+    }
+
     /// The most one caller's turn takes.
     #[must_use]
     pub const fn turn(&self) -> Duration {
@@ -135,8 +179,8 @@ impl Inbound {
     /// (`None` waits as long as it takes), what `hear` made of it, and the
     /// [`Reply`] its caller waits on where `hear` said
     /// [`Heard::Waiting`], on the listener [`Inbound::bound`] bound as the
-    /// transport was opened. `hear` is handed the caller's address, which
-    /// an origin names.
+    /// transport was opened. `hear` is handed who the caller is
+    /// ([`Peer`]): its address, which an origin names, and what TLS proved.
     ///
     /// A caller whose connection broke or carried a malformed request, the
     /// request answered `400`, is let go and turned away
@@ -148,7 +192,7 @@ impl Inbound {
     pub fn next<T>(
         &self,
         timeout: Option<Duration>,
-        mut hear: impl FnMut(Request, SocketAddr) -> Heard<T>,
+        mut hear: impl FnMut(Request, &Peer) -> Heard<T>,
     ) -> Result<(T, Option<Reply>)> {
         self.serving
             .next(timeout, Caller::new, |caller| caller.turn(&mut hear))
@@ -191,7 +235,7 @@ struct Caller {
     /// The same socket, for its readiness: the connection itself is read
     /// through what speaks it.
     probe: TcpStream,
-    peer: SocketAddr,
+    peer: Peer,
     line: Arc<Mutex<Line>>,
     /// A request taken and not yet answered.
     busy: Busy,
@@ -238,7 +282,7 @@ impl Caller {
             .map_err(|e| classify("keeping the connection", &e))?;
         Ok(Self {
             probe,
-            peer,
+            peer: Peer::proven(peer, stream.proved()),
             line: Arc::new(Mutex::new(Line {
                 speaking: Speaking::Unheard(stream),
                 more: false,
@@ -251,19 +295,18 @@ impl Caller {
     /// taken — answered now, or left waiting on its [`Reply`].
     fn turn<T>(
         &self,
-        hear: &mut impl FnMut(Request, SocketAddr) -> Heard<T>,
+        hear: &mut impl FnMut(Request, &Peer) -> Heard<T>,
     ) -> Result<Turn<(T, Option<Reply>)>> {
         let mut line = self.line.locked();
         if matches!(line.speaking, Speaking::Unheard(_))
-            && let Speaking::Unheard(stream) = mem::replace(&mut line.speaking, Speaking::Spent)
+            && let Speaking::Unheard(mut stream) = mem::replace(&mut line.speaking, Speaking::Spent)
         {
             // A caller that connected and closed without a word — a poke,
             // a pool that opened ahead — has hung up, not failed.
-            let mut first = [0u8; 1];
-            let peeked = stream
-                .peek(&mut first)
+            let spoken = stream
+                .spoken()
                 .map_err(|e| classify("reading the first octets", &e))?;
-            if peeked == 0 {
+            if !spoken {
                 return Ok(Turn::Closed);
             }
             line.speaking = heard(stream)?;
@@ -287,8 +330,8 @@ impl Caller {
             }
             Speaking::Unheard(_) | Speaking::Spent => return Ok(Turn::Closed),
         };
-        let last = stream.is_none() && request.says("close");
-        let taken = match hear(request, self.peer) {
+        let last = stream.is_none() && closes(request.header_value("connection"));
+        let taken = match hear(request, &self.peer) {
             Heard::Answered(taken, response) => {
                 let reply = self.reply(stream, last)?;
                 drop(line);
@@ -323,6 +366,11 @@ impl Caller {
     }
 }
 
+/// Whether a `Connection` header says the connection ends.
+fn closes(said: Option<&str>) -> bool {
+    said.is_some_and(|said| said.eq_ignore_ascii_case("close"))
+}
+
 /// The version a connection speaks, told from its first octets, which are
 /// read again; HTTP/2's spans counted on the Clock its turns are.
 fn heard(mut stream: Within) -> Result<Speaking> {
@@ -347,8 +395,8 @@ mod tests {
     const WAIT: Option<Duration> = Some(Duration::from_secs(5));
 
     /// The body and the caller, waiting for the verdict.
-    fn waiting(request: Request, peer: SocketAddr) -> Heard<(Vec<u8>, SocketAddr)> {
-        Heard::Waiting((request.body, peer))
+    fn waiting(request: Request, peer: &Peer) -> Heard<(Vec<u8>, SocketAddr)> {
+        Heard::Waiting((request.body, peer.address()))
     }
 
     /// The next request, answered `202`.
@@ -413,6 +461,88 @@ mod tests {
     #[test]
     fn a_kept_http_2_connection_carries_every_request() {
         requests_on_kept_connections(Offer::PriorKnowledge);
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn a_secure_address_is_served_over_tls_and_a_plain_caller_turned_away() {
+        use std::io::{Read, Write};
+        let (anchor, secret) = tls::fixture::signed("localhost");
+        let (client, client_secret) = tls::fixture::signed("party-x.example");
+        let secret = secret.as_bytes();
+        let identity = tls::Identity::from_pem(secret, secret, client.as_bytes());
+        let served = identity.expect("an identity").server().expect("a server");
+        let guard = Guard::new(Arc::new(served));
+        let entered = "https://127.0.0.1:0/orders";
+        let refused = Inbound::new().guarded_by(entered, &Schemes::HTTP, None);
+        let refused = refused.listen(entered, &Schemes::HTTP);
+        assert!(refused.expect_err("no guard").message.contains("receive"));
+
+        let inbound = Inbound::new().guarded_by(entered, &Schemes::HTTP, Some(&guard));
+        let bind = || inbound.listen(entered, &Schemes::HTTP);
+        let address = inbound.bound(bind).expect("bound").to_string();
+        let at = Endpoint::parse(&format!("http://{address}/orders")).expect("parsed");
+        let mut plain = TcpStream::connect(&address).expect("connected");
+        plain
+            .write_all(b"POST /orders HTTP/1.1\r\n\r\n")
+            .expect("said in the clear");
+        for version in [Version::Http11, Version::Http2] {
+            let settings = tls::ClientSettings::anchored(anchor.as_bytes())
+                .and_then(|settings| settings.presenting(client_secret.as_bytes()))
+                .expect("settings");
+            let (to, at) = (address.clone(), at.clone());
+            let caller = std::thread::spawn(move || {
+                let tcp = TcpStream::connect(&to).expect("connected");
+                let trust = tls::ClientConfig::clone(settings.trust().expect("its trust"));
+                let offered = Arc::new(tls::alpn::offering(trust, &[version.alpn()]));
+                let mut stream = tls::client_with("localhost", tcp, offered).expect("a client");
+                let agreed = tls::alpn::agreed(&mut stream).expect("agreed");
+                assert_eq!(agreed.as_deref(), Some(version.alpn()));
+                let request = post(&at, b"order");
+                let answer = match version {
+                    Version::Http11 => net::http::exchange(stream, &request),
+                    Version::Http2 => {
+                        let clock = server::system_clock();
+                        let now = Box::new(xcore::clock::reading(&clock));
+                        net::http2::exchange(stream, "https", now, &request)
+                    }
+                };
+                answer.expect("answered").status
+            });
+            let ((body, peer), reply) = inbound
+                .next(WAIT, |request, peer| {
+                    Heard::Waiting((request.body, peer.clone()))
+                })
+                .expect("arrived");
+            assert_eq!(body, b"order");
+            let sender = server::Sender::of(&Request::new("POST", "/"), &peer);
+            let arrived = sender.on(transport::Arrived::whole(
+                String::new(),
+                body,
+                reply.expect("waiting").acknowledgement(server::verdict),
+            ));
+            let verified = context::property::TLS_PEER_VERIFIED;
+            assert!(
+                arrived.observed().iter().any(|(name, _)| name == verified),
+                "{arrived:?}"
+            );
+            arrived
+                .into_parts()
+                .2
+                .acknowledge(transport::Verdict::Accepted)
+                .expect("answered");
+            assert_eq!(caller.join().expect("caller"), 202, "{version:?}");
+        }
+        // Not one octet of an answer in the clear beyond TLS's own alert.
+        let mut heard = Vec::new();
+        drop(plain.read_to_end(&mut heard));
+        assert!(!heard.starts_with(b"HTTP"), "{heard:?}");
+        let turned = inbound.turned_away();
+        assert_eq!(turned.callers.len(), 1, "{turned:?}");
+        assert!(
+            turned.callers[0].why.message.contains("handshake"),
+            "{turned:?}"
+        );
     }
 
     #[test]
@@ -545,7 +675,7 @@ mod tests {
                 .expect("answered");
             (refused.status, refused.body, next.status)
         });
-        let hear = |request: Request, peer| {
+        let hear = |request: Request, peer: &Peer| {
             if request.body == b"not ours" {
                 let why = TransportError::permanent("not this technology's message");
                 return Heard::Refused(why, Response::new(400).body(b"not ours"));
@@ -653,7 +783,7 @@ mod tests {
         let at = Endpoint::parse(&format!("http://{address}/once")).expect("parsed");
         // Connected before the receive: queued, not refused.
         let stream = endpoint::connect(&at, WAIT).expect("connect");
-        let request = post(&at, b"once").header("Connection", "TE, Close");
+        let request = post(&at, b"once");
         let caller =
             std::thread::spawn(move || net::http::exchange(stream, &request).expect("answered"));
         let (body, _) = accepted(&inbound).expect("arrived");

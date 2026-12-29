@@ -76,6 +76,9 @@ configure = { workspace = true, features = ["test-support"] }
 # the authorize capability's party technology. Being in the process admits
 # nobody.
 authorize-party = { workspace = true }
+# A certificate a guard presents and a client trusts (`tls::fixture`), which
+# the test of a Receive Location over TLS shakes hands with.
+tls = { workspace = true, features = ["test-support"] }
 # The latency spread the tests hold, from the capability's test support
 # and never a production build (ADR-0044).
 transport = { workspace = true, features = ["test-support"] }

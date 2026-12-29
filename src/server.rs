@@ -14,8 +14,12 @@
 //! by (`Connections::clock`), a far end that holds none the operating
 //! system's.
 
+mod peer;
+
+pub use peer::{Peer, origin};
+
 use std::io::{BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::TcpListener;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -87,12 +91,6 @@ pub fn verdict(verdict: Verdict) -> Response {
     Response::new(status(verdict))
 }
 
-/// Where a request came from: `http://<peer><target>`.
-#[must_use]
-pub fn origin(request: &Request, peer: SocketAddr) -> String {
-    format!("http://{peer}{}", request.target())
-}
-
 /// One request as it arrived from `peer`, its far end told by
 /// `acknowledgement`: the body whole, the request's headers as HTTP's
 /// ([`Headers`]), and what the request says of its sender for the identity
@@ -101,14 +99,14 @@ pub fn origin(request: &Request, peer: SocketAddr) -> String {
 /// Every technology that takes a Stream as an HTTP request builds its
 /// arrival here, or through [`Sender`] where its body is not the request's.
 #[must_use]
-pub fn arrived(request: Request, peer: SocketAddr, acknowledgement: Acknowledgement) -> Arrived {
+pub fn arrived(request: Request, peer: &Peer, acknowledgement: Acknowledgement) -> Arrived {
     let origin = origin(&request, peer);
     let (sender, body) = Sender::taken_from(request, peer);
     sender.on(Arrived::whole(origin, body, acknowledgement))
 }
 
 /// What one request from `peer` says of its sender: its headers, HTTP's,
-/// and its peer, method, target and query under `context::property`'s
+/// what its TLS proved, and its peer, method, target and query under `context::property`'s
 /// names. Read off the request once, and put on the arrival a technology
 /// riding on HTTP builds from it — AS2 and AS4, whose Stream is the entity
 /// the request carries, not its body.
@@ -127,7 +125,7 @@ impl Sender {
     /// What `request`, from `peer`, says of who sent it, copied off a
     /// request kept.
     #[must_use]
-    pub fn of(request: &Request, peer: SocketAddr) -> Self {
+    pub fn of(request: &Request, peer: &Peer) -> Self {
         let query = request.query.iter().cloned();
         let headers = request.headers.iter().cloned();
         Self::said(
@@ -155,7 +153,7 @@ impl Sender {
 
     /// What `request`, from `peer`, says of who sent it, taken with it:
     /// nothing copied, and its body handed back.
-    fn taken_from(request: Request, peer: SocketAddr) -> (Self, Vec<u8>) {
+    fn taken_from(request: Request, peer: &Peer) -> (Self, Vec<u8>) {
         let target = request.target();
         let Request {
             method,
@@ -169,18 +167,19 @@ impl Sender {
 
     /// The one reading of a sender, whichever way its parts came.
     fn said(
-        peer: SocketAddr,
+        peer: &Peer,
         method: String,
         target: String,
         query: impl IntoIterator<Item = (String, String)>,
         headers: impl IntoIterator<Item = (String, String)>,
     ) -> Self {
-        let (address, at) = transport::arrival_identity::peer(peer);
+        let (address, at) = transport::arrival_identity::peer(peer.address);
         let mut observed = vec![
             (address, at),
             (HTTP_METHOD.to_string(), method),
             (HTTP_URI.to_string(), target),
         ];
+        observed.extend(peer.proved.iter().cloned());
         observed.extend(
             query
                 .into_iter()
@@ -209,29 +208,38 @@ impl Sender {
     }
 }
 
-/// What a listener entered with a secure scheme is refused with: no
-/// Receive Location riding on HTTP terminates TLS yet (open problem 68).
-pub const NOT_TERMINATED: &str = "asks for TLS, which a Receive Location riding on HTTP does \
-                                  not terminate yet, and is refused rather than served \
-                                  without it";
+/// What a listener entered with a secure scheme is refused with where its
+/// node has no certificate to terminate TLS with.
+pub const NOT_TERMINATED: &str = "asks for TLS and the node has no `receive` certificate to \
+                                  terminate it with ([provision.receive]), so it is refused \
+                                  rather than served without it";
+
+/// Whether a Receive Location `entered` so, under the `schemes` its
+/// technology declares, asks for TLS.
+#[must_use]
+pub fn secure(entered: &str, schemes: &Schemes) -> bool {
+    Endpoint::parse_under(entered, schemes).is_ok_and(|endpoint| endpoint.secure())
+}
 
 /// Bind a Receive Location's listener at the address it was `entered`
 /// with, read under the `schemes` its technology declares
 /// (`net::Endpoint::parse_under`): in the clear where the scheme is a
-/// plain one, and refused where it asks for TLS. A bare `host:port` a
+/// plain one, and one that asks for TLS refused unless its callers are
+/// `guarded`, answered in TLS by the node's guard
+/// (`inbound::Inbound::guard_by`). A bare `host:port` a
 /// program gives names no scheme and is bound as it is. The one rule every
 /// technology riding on HTTP listens through, so none decides for itself
 /// whether its address asked for TLS.
 ///
 /// # Errors
-/// Where the scheme asks for TLS — permanent, naming the plain address to
+/// Where the scheme asks for TLS and nothing guards — permanent, naming the plain address to
 /// enter instead — the address is none of `schemes`, or the bind fails.
-pub fn listen(entered: &str, schemes: &Schemes) -> Result<(TcpListener, String)> {
+pub fn listen(entered: &str, schemes: &Schemes, guarded: bool) -> Result<(TcpListener, String)> {
     let Ok(named) = Target::parse(entered) else {
         return socket::bind_tcp(entered);
     };
     let endpoint = Endpoint::parse_under(entered, schemes)?;
-    if endpoint.secure() {
+    if endpoint.secure() && !guarded {
         // Scheme, authority and path: never the user information.
         let at = format!("{}{}", endpoint.address(), endpoint.path());
         let asked = named.scheme().to_ascii_lowercase();
@@ -259,7 +267,7 @@ pub fn accept_one(
     serve_taken_from(listener, timeout, clock, |request, peer| {
         let at_once = Acknowledgement::at_most_once("answered 202 as it is taken");
         (
-            arrived(request, peer, at_once).taken(),
+            arrived(request, &peer, at_once).taken(),
             Response::new(ACCEPTED),
         )
     })?
@@ -313,13 +321,13 @@ pub fn serve_one_from<T>(
     listener: &TcpListener,
     timeout: Option<Duration>,
     clock: Arc<dyn Clock>,
-    answer: impl FnOnce(&Request, SocketAddr) -> (T, Response),
+    answer: impl FnOnce(&Request, Peer) -> (T, Response),
 ) -> Result<T> {
     // The wait for the connection is bounded as well as the reads. This did
     // a bare accept until 2026-09-21, so a far end whose near end never
     // connected waited for good, and a hang has no verdict.
     let (stream, peer) = socket::accept_tcp(listener, timeout)?;
-    answer_on(stream, clock, |request| answer(request, peer))
+    answer_on(stream, clock, |request| answer(request, peer.into()))
 }
 
 /// [`serve_one_from`], the request handed to `answer` to keep: a far end
@@ -332,10 +340,10 @@ pub fn serve_taken_from<T>(
     listener: &TcpListener,
     timeout: Option<Duration>,
     clock: Arc<dyn Clock>,
-    answer: impl FnOnce(Request, SocketAddr) -> (T, Response),
+    answer: impl FnOnce(Request, Peer) -> (T, Response),
 ) -> Result<T> {
     let (stream, peer) = socket::accept_tcp(listener, timeout)?;
-    answer_taken_on(stream, clock, |request| answer(request, peer))
+    answer_taken_on(stream, clock, |request| answer(request, peer.into()))
 }
 
 /// Read the one request a connection already accepted carries, in the
@@ -430,7 +438,7 @@ mod tests {
             plain: &["http", "as4"],
             secure: &["https", "as4s"],
         };
-        let refused = listen("AS4S://user@127.0.0.1:8443/msh", &AS4).expect_err("TLS");
+        let refused = listen("AS4S://user@127.0.0.1:8443/msh", &AS4, false).expect_err("TLS");
         assert!(!refused.retryable, "{refused}");
         assert_eq!(
             refused.message,
@@ -439,17 +447,17 @@ mod tests {
                  as4://127.0.0.1:8443/msh to listen in the clear"
             )
         );
-        let https = listen("https://127.0.0.1:0", &AS4).expect_err("TLS");
+        let https = listen("https://127.0.0.1:0", &AS4, false).expect_err("TLS");
         assert!(
             https.message.contains("enter it as http://127.0.0.1:0/"),
             "{https}"
         );
-        let (_, plain) = listen("as4://127.0.0.1:0/msh", &AS4).expect("in the clear");
+        let (_, plain) = listen("as4://127.0.0.1:0/msh", &AS4, false).expect("in the clear");
         assert!(plain.starts_with("127.0.0.1:"), "{plain}");
-        let (_, bare) = listen("127.0.0.1:0", &AS4).expect("a bare address");
+        let (_, bare) = listen("127.0.0.1:0", &AS4, false).expect("a bare address");
         assert!(bare.starts_with("127.0.0.1:"), "{bare}");
         assert!(
-            listen("as2s://127.0.0.1:0", &AS4).is_err(),
+            listen("as2s://127.0.0.1:0", &AS4, false).is_err(),
             "not this technology's"
         );
     }

@@ -172,17 +172,19 @@ impl HttpTransport {
     }
 
     /// Bind at the address the Location was entered with and report the
-    /// address actually assigned: `http://` in the clear, `https://`
-    /// refused as asking for TLS ([`server::listen`]).
+    /// address actually assigned: `http://` in the clear, `https://` in TLS
+    /// by the node's guard, refused on a node with none
+    /// ([`Inbound::listen`]).
     ///
     /// Binding to port 0 lets the operating system choose, which is what a test
     /// wants and what an operator never does.
     ///
     /// # Errors
     ///
-    /// Where the address asks for TLS, is taken, malformed, or not permitted.
+    /// Where the address asks for TLS and nothing guards, is taken,
+    /// malformed, or not permitted.
     pub fn bind(&self) -> Result<(TcpListener, String)> {
-        server::listen(&self.bind, &Schemes::HTTP)
+        self.inbound.listen(&self.bind, &Schemes::HTTP)
     }
 
     /// Take one request from an already-bound listener and answer it, its
@@ -226,13 +228,13 @@ impl Transport for HttpTransport {
     /// sends it again. The body is read whole, within `net::MAX_BODY`.
     fn receive_up_to(&self, _most: usize) -> Result<Vec<Arrived>> {
         let ((request, peer), reply) = self.inbound.next(self.timeout, |request, peer| {
-            Heard::Waiting((request, peer))
+            Heard::Waiting((request, peer.clone()))
         })?;
         let reply =
             reply.ok_or_else(|| transport::error::protocol_error("a request answered unheard"))?;
         Ok(vec![server::arrived(
             request,
-            peer,
+            &peer,
             reply.acknowledgement(server::verdict),
         )])
     }
@@ -369,6 +371,14 @@ impl Configured for HttpTransport {
         kept_mut: |me| &mut me.inbound,
         bind: Self::bind,
     });
+
+    /// A Receive Location entered in a scheme that asks for TLS answered by
+    /// the node's guard (`Inbound::guarded_by`).
+    #[cfg(feature = "tls")]
+    fn guarded_by(mut self, guard: Option<&transport::Guard>) -> Result<Self> {
+        self.inbound = self.inbound.guarded_by(&self.bind, &Schemes::HTTP, guard);
+        Ok(self)
+    }
 
     /// Each caller's turn, and an HTTP/2 peer's frames in a span, both
     /// ways, counted on `clock`.

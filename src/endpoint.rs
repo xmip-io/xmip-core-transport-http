@@ -88,7 +88,7 @@ impl Offer {
 /// machine where it names it — a stand-in, a gateway beside the node.
 #[must_use]
 pub fn channel(endpoint: &Endpoint) -> Channel {
-    Channel::protected_if(endpoint.secure()).to_this_machine_if(endpoint.names_loopback())
+    Channel::protected_if(endpoint.secure()).on_this_machine_if(endpoint.names_loopback())
 }
 
 /// Hold `secret`, what a request carries as it is held — *a token*, *a topic

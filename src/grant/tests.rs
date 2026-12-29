@@ -39,7 +39,7 @@ impl Near {
             .authorization(
                 Some(&presenting),
                 "",
-                Channel::protected(),
+                &Channel::protected(),
                 reach,
                 "a technology",
             )

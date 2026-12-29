@@ -102,7 +102,7 @@ impl Grants {
         &self,
         presenting: Option<&Presenting>,
         token: &str,
-        channel: Channel,
+        channel: &Channel,
         reach: Reach,
         technology: &str,
     ) -> Result<Authorization> {
@@ -123,7 +123,7 @@ impl Grants {
             presenting,
             Frame::Authorization,
             "",
-            &channel,
+            channel,
             technology,
         )?;
         Ok(Authorization(Held::Said(
