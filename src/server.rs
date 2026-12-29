@@ -142,7 +142,7 @@ impl Sender {
     /// envelope. Direct HTTP uses the original Content-Type instead.
     #[must_use]
     pub fn payload(mut self, media: impl Into<String>) -> Self {
-        let key = transport::headers::PAYLOAD_TYPE;
+        let key = context::property::PAYLOAD_TYPE;
         if let Some((_, value)) = self.observed.iter_mut().find(|(name, _)| name == key) {
             *value = media.into();
         } else {

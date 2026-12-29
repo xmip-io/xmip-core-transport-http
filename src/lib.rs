@@ -686,7 +686,7 @@ mod tests {
             .iter()
             .find_map(|(name, value)| match value {
                 xcore::ScalarValue::Text(text) if name.eq_ignore_ascii_case("authorization") => {
-                    Some(text.clone())
+                    Some(text.to_string())
                 }
                 _ => None,
             })
