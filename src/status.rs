@@ -40,6 +40,42 @@ pub const fn retryable(status: u16) -> bool {
     status >= 500 || status == 408 || status == 429
 }
 
+/// The text of the first element `name` in an XML answer, `Code` in what S3,
+/// the AWS Query API and the Blob service refuse with; empty where there is
+/// none.
+#[must_use]
+pub fn element(answer: &Response, name: &str) -> String {
+    answer
+        .text()
+        .ok()
+        .and_then(|xml| codec::xml::text(xml, name).ok().flatten())
+        .unwrap_or_default()
+}
+
+/// The text at `pointer` (RFC 6901) in a JSON answer, `/error/message` in
+/// what a Google service refuses with; empty where there is none.
+#[cfg(feature = "json")]
+#[must_use]
+pub fn member(answer: &Response, pointer: &str) -> String {
+    serde_json::from_slice::<serde_json::Value>(&answer.body)
+        .ok()
+        .and_then(|body| body.pointer(pointer)?.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// The answer `status` with `body` as JSON, as a far end says one.
+#[cfg(feature = "json")]
+#[must_use]
+pub fn json(status: u16, body: &serde_json::Value) -> Response {
+    Response {
+        body: body.to_string().into_bytes(),
+        ..Response::new(status).header(
+            codec::header::CONTENT_TYPE,
+            "application/json; charset=UTF-8",
+        )
+    }
+}
+
 /// A 2xx answer as it is; anything else as a failure naming `service`, the
 /// status and the code `code` reads from the body, retryable where the
 /// status says come back or `retryable_code` says the code does.

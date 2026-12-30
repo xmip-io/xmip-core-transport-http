@@ -40,7 +40,8 @@ codec = { workspace = true, optional = true }
 # Foundation (repository-model.md section 4).
 event = { workspace = true, optional = true }
 # The assertion a service account's key signs (`jose::signing`), and the
-# key file and the token's answer, which are JSON: only for `grant`.
+# key file and the token's answer, which are JSON: only for `grant`, and
+# JSON for `json`.
 jose = { workspace = true, features = ["key"], optional = true }
 serde_json = { version = "1", optional = true }
 # The names a request's method, target, query, headers and peer travel on
@@ -122,7 +123,11 @@ tls = ["default", "dep:tls", "transport/tls"]
 # A bearer token had for a service account's key and renewed on use
 # (`grant`; RFC 7523). Off by default: the technologies whose service issues
 # such keys turn it on.
-grant = ["default", "dep:jose", "dep:serde_json"]
+grant = ["json", "dep:jose"]
+
+# An answer in JSON, read and written (`status::member`, `status::json`): the
+# technologies whose service answers in it turn it on.
+json = ["default", "dep:serde_json"]
 
 # The far ends this crate's tests and its timing program both stand up
 # (`fixture::keeping`), and the one a technology riding on HTTP sends a
