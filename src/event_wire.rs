@@ -129,7 +129,7 @@ impl Webhook {
 
     /// Present `authorization` in `Authorization`, as the identity's
     /// presenter said it — `Bearer <token>`, held to RFC 6750's `b64token`
-    /// by `authenticate/bearer` — and as it is.
+    /// by `identity/bearer` — and as it is.
     #[must_use]
     pub fn authorized(mut self, authorization: impl Into<String>) -> Self {
         self.authorization = Some(authorization.into());

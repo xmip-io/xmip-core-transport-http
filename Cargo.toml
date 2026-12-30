@@ -75,7 +75,7 @@ configure = { workspace = true, features = ["test-support"] }
 # The policy the forwarding tests hand their hub, allowing their Party:
 # the authorize capability's party technology. Being in the process admits
 # nobody.
-authorize-party = { workspace = true }
+identity-party = { workspace = true, default-features = false, features = ["authorize"] }
 # A certificate a guard presents and a client trusts (`tls::fixture`), which
 # the test of a Receive Location over TLS shakes hands with.
 tls = { workspace = true, features = ["test-support"] }

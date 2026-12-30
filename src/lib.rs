@@ -74,7 +74,7 @@
 //! on the owner's ruling of 2026-09-22 for `xmip-core-transport-aws` and
 //! `xmip-core-transport-azure`, which ride on this crate. The signatures
 //! left those on 2026-12-04 for their mechanisms' modules
-//! (`xmip-core-authenticate-aws-sigv4`, `-azure-shared-key`, `-azure-sas`;
+//! (`xmip-core-identity-aws-sigv4`, `-azure-shared-key`, `-azure-sas`;
 //! ADR-0068): a request is signed, and a signed request admitted, through
 //! the presenting and admitting traits, here, once ([`signed`]).
 //!

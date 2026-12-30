@@ -21,11 +21,11 @@ and a Service Bus namespace's answers in
 [xmip-core-transport-azure](https://github.com/xmip-io/xmip-core-transport-azure).
 
 What signs a request is its mechanism's module's — Signature Version 4
-[xmip-core-authenticate-aws-sigv4](https://github.com/xmip-io/xmip-core-authenticate-aws-sigv4),
+[xmip-core-identity-aws-sigv4](https://github.com/xmip-io/xmip-core-identity-aws-sigv4),
 Shared Key
-[xmip-core-authenticate-azure-shared-key](https://github.com/xmip-io/xmip-core-authenticate-azure-shared-key),
+[xmip-core-identity-azure-shared-key](https://github.com/xmip-io/xmip-core-identity-azure-shared-key),
 the Shared Access Signature
-[xmip-core-authenticate-azure-sas](https://github.com/xmip-io/xmip-core-authenticate-azure-sas)
+[xmip-core-identity-azure-sas](https://github.com/xmip-io/xmip-core-identity-azure-sas)
 — handed in by the build (ADR-0068, amendment 2026-12-04). `signed` is how
 every technology riding on HTTP reaches them, once:
 
@@ -34,7 +34,7 @@ every technology riding on HTTP reaches them, once:
   the identity it is handed, and what the presenter says goes in
   `Authorization`. A Location handed none sends unsigned.
 - **A far end** hands the request it took, written the same way, to the
-  `authenticate::admit::Admit` it is handed, by the mechanism its
+  `identity::authenticate::admit::Admit` it is handed, by the mechanism its
   `Authorization` scheme names (`signed::admitted`), and serves only what is
   admitted.
 - **A bearer token that ends** is `grant::Grants`' to renew (feature
@@ -221,7 +221,7 @@ A keyed send (the key `Transport::send_from` is handed, `Outgoing::key`) carries
 ## Security
 
 - **The wire.** A Send Location speaks Xmip's TLS to an `https://` endpoint, the version agreed by ALPN, and the clear to an `http://` one. A Receive Location entered `http://` listens in the clear; one entered `https://` terminates TLS with the node's `[provision.receive]` certificate, a client's verified against its anchors, HTTP/2 or HTTP/1.1 agreed by ALPN (`inbound::Inbound::guarded_by`). What the handshake proved is on the arrival under `tls.peer.*`, for `mutual-tls`. A handshake has the time `[tuning] receive_handshake` gives it, in all, and holds no other caller. On a node that names no such certificate it is refused as it binds: `server::listen` is that rule for every technology riding on HTTP — AS2, AS4, Peppol's access point, MSMQ and WebDAV's far end bind through it under their own schemes, a bare `host:port` bound as it is — so none listens in the clear on a secure scheme.
-- **What it presents.** A Send Location presents what it is handed in `Authorization` (`Configured::FRAMES`; ADR-0019 clause 3, amendments 2026-12-03 and 2026-12-04) as the identity's presenter says it, each presenter its mechanism's module's, handed in by the build: the Location's own secret, a password, in HTTP Basic (RFC 7617) for the address's user, `https://orders@host/in` (`Configured::OWN`); or a Party's `bearer` identity as its token (RFC 6750) or its `basic` identity for the user its value names, the first the Party declares. A bearer token is held to RFC 6750's `b64token` by `authenticate/bearer` before it goes out, never said where it is refused. The presenter is told whether `https://` protects the channel. A Receive Location presents nothing.
+- **What it presents.** A Send Location presents what it is handed in `Authorization` (`Configured::FRAMES`; ADR-0019 clause 3, amendments 2026-12-03 and 2026-12-04) as the identity's presenter says it, each presenter its mechanism's module's, handed in by the build: the Location's own secret, a password, in HTTP Basic (RFC 7617) for the address's user, `https://orders@host/in` (`Configured::OWN`); or a Party's `bearer` identity as its token (RFC 6750) or its `basic` identity for the user its value names, the first the Party declares. A bearer token is held to RFC 6750's `b64token` by `identity/bearer` before it goes out, never said where it is refused. The presenter is told whether `https://` protects the channel. A Receive Location presents nothing.
 - **Not spoken yet.** A client certificate on send (open problem 278).
 
 ## The declaration
