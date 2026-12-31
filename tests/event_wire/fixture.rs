@@ -26,7 +26,7 @@ use net::http::Response;
 use node::Stage;
 use xcluster::delivery::hub::{EventSubscription, Hub};
 use xcluster::delivery::subscriber::fixture;
-use xcore::{Clock, JourneyId, PartyId, SystemClock};
+use xcore::{Clock, PartyId, SystemClock, XmipJourneyId};
 use xmip_core_transport_http::event_wire::{EventWire, Webhook, carried};
 use xmip_core_transport_http::{bearer, server};
 
@@ -72,7 +72,7 @@ pub(crate) fn published() -> Event {
             configure::fixture::test_cluster().node_scope(0)
         ),
     )
-    .in_journey(JourneyId::new(7))
+    .in_journey(XmipJourneyId::new(7))
     .on_artifact("billing \"east\" 100%")
     .about(PARTY)
     .saying("status", "503 Service Unavailable")
